@@ -89,6 +89,28 @@ detector_memory() {  # $1: the running container's limit, without swap
     docker update --memory "$1" --memory-swap "$1" "$("${COMPOSE[@]}" ps --quiet detector)" >/dev/null
 }
 
+# Gunicorn (PID 1) logs WORKER TIMEOUT before the worker has released its memory.
+# A health check alone can be answered by one of the other workers.
+wait_for_detector_replacement() {
+    "${COMPOSE[@]}" exec -T detector python - "$1" <<'PY'
+import os
+import sys
+import time
+from pathlib import Path
+
+before = set(sys.argv[1].split())
+expected = int(os.environ["DETECTOR_WORKERS"])
+deadline = time.monotonic() + 20
+while True:
+    current = set(Path("/proc/1/task/1/children").read_text().split())
+    if len(current) == expected and before - current and current - before:
+        break
+    if time.monotonic() >= deadline:
+        sys.exit(f"Detector worker replacement timed out: before={before}, current={current}")
+    time.sleep(0.2)
+PY
+}
+
 # A container's start time, state and restart count: the same before and after a phase means it never stopped.
 started_at() {  # $1: service
     docker inspect --format '{{.State.StartedAt}} {{.State.Running}} {{.RestartCount}}' \
@@ -243,15 +265,22 @@ cmd_java() {
     local since=$(( $(date -u +%s) - 2 ))  # 2 s for clock skew; the detector's earlier lines don't count
     # Its header takes memory as fast as the processor works (up to 233 MiB in 10 s measured), and the phase is about
     # gunicorn's 10 s, not about the memory: the detector has twice its 256 MiB for as long as it lasts.
+    say "slow input: wait for Gunicorn to replace the timed-out worker before restoring the memory limit"
+    local workers
+    workers=$("${COMPOSE[@]}" exec -T detector cat /proc/1/task/1/children)
     detector_memory 512m
     runner -e FAULT=slow_input contract_tests/test_faults.py -s
+    wait_for_detector_replacement "$workers"
     detector_memory 256m
+    "${COMPOSE[@]}" exec -T detector python -c \
+        'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=3).close()'
     # The detector's part: gunicorn's WORKER TIMEOUT line, the kill at 10 s, written during this phase.
     SINCE=$since check_events slow_input api detector
     # The API stops (SIGTERM, graceful) while the phase keeps 8 clients scanning; it starts again afterwards. The
     # detector's log shows which of the requests that failed on the client had reached the API (check_graceful.py).
     # The stop waits for the phase's first answer, however long the runner takes to start, and 2 s more, so every
     # client is in the middle of a scan.
+    say "graceful stop: scan while the API shuts down"
     runner -e FAULT=graceful_stop contract_tests/test_faults.py -s &
     local load=$!
     wait_for_result graceful-answered 60
