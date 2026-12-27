@@ -69,7 +69,7 @@ def test_a_server_that_stands_still_for_two_seconds_makes_all_scans_of_that_time
     # A generator that counts from the sending would see one slow scan for each of its threads.
     planned = scans_between(1, 2, 40, 4)
     assert planned > 15 and slow >= planned - 6
-    assert not result["passed"] and result["failed"] == 0
+    assert not result["passed"] and not result["failures"]
 
 
 def test_without_a_free_thread_the_step_fails_and_the_generator_is_still_on_time(server, monkeypatch):
@@ -83,9 +83,11 @@ def test_without_a_free_thread_the_step_fails_and_the_generator_is_still_on_time
     assert time.monotonic() - begin < 10  # what nobody waits for any more isn't sent
 
 
-def test_a_quick_server_passes(server):
+def test_a_quick_server_passes_also_on_a_machine_that_has_just_started(server, monkeypatch):
+    began, clock = time.monotonic(), time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: clock() - began)  # it counts from the machine's start
     result = load_test.step(server.url, PEOPLE, 40, 2, 0.5, "1", load_test.RENEW)
-    assert result["passed"] and not result["failures"]
+    assert not result["failures"] and result["passed"]
     assert result["actions"] == result["scan"]["n"] + result["history"]["n"] + result["page"]["n"] < 80
 
 

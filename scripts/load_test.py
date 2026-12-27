@@ -48,7 +48,8 @@ SIZES = {15_000: 60, 100_000: 30, 800_000: 10}  # bytes of a mail, and its share
 RENEW = 0.52
 THREADS, GIVE_UP, IDLE = 200, 10, 60  # seconds: no answer; a connection is kept, as the load balancer does (its limit)
 MARK = b"0" * 32
-local = threading.local()
+local = threading.local()  # each thread's connection, and when it was used last
+NEVER = float("-inf")
 
 
 def mail(sample: bytes, size: int, rng: random.Random) -> tuple[bytes, bytes, str]:
@@ -80,9 +81,9 @@ def plan(rate: float, seconds: float, seed: str, samples: int, people: int, rene
 
 def ask(url, person: dict, cookies: dict, method: str, path: str, body=None, headers: dict | None = None) -> bytes:
     """One request on this thread's connection; raises when the answer isn't a whole 200."""
-    if time.monotonic() - getattr(local, "used", 0) > IDLE:
+    if time.monotonic() - getattr(local, "used", NEVER) > IDLE:
         local.connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=GIVE_UP)
-    local.used = 0  # a connection that breaks isn't used again
+    local.used = NEVER  # a connection that breaks isn't used again
     local.connection.request(method, path, body, {"Cookie": cookie_header(cookies), **(headers or {})})
     answer = local.connection.getresponse()
     data = answer.read()
@@ -115,7 +116,7 @@ def act(url, person: dict, kind: str, form: tuple, stale: bool) -> None:
 def step(url, people: list[dict], rate: float, seconds: float, skip: float, seed: str, renew: float) -> dict:
     rng = random.Random(seed)
     forms = {(size, i): mail(p.read_bytes(), size, rng) for size in SIZES for i, p in enumerate(sorted(SAMPLES.iterdir()))}
-    actions, done = plan(rate, seconds, seed, len(forms) // len(SIZES), len(people), renew), []
+    actions, sent, done = plan(rate, seconds, seed, len(forms) // len(SIZES), len(people), renew), [], []
     begin, clock = time.time(), time.monotonic() + 0.5
 
     def one(late: float, at: float, kind: str, size: int, sample: int, person: int, stale: bool) -> None:
@@ -124,7 +125,7 @@ def step(url, people: list[dict], rate: float, seconds: float, skip: float, seed
             if time.monotonic() - clock - at < GIVE_UP:  # else no thread was free for so long: nobody waits any more
                 act(url, people[person], kind, forms[size, sample], stale)
         except (OSError, http.client.HTTPException, ValueError) as problem:
-            local.used = 0
+            local.used = NEVER
             error = str(problem) if type(problem) is ValueError else type(problem).__name__
         took = time.monotonic() - clock - at
         done.append((at, kind, took, late, error or ("no answer in time" if took >= GIVE_UP else None)))
@@ -132,7 +133,9 @@ def step(url, people: list[dict], rate: float, seconds: float, skip: float, seed
     with ThreadPoolExecutor(THREADS) as pool:
         for action in actions:
             time.sleep(max(0.0, clock + action[0] - time.monotonic()))
-            pool.submit(one, time.monotonic() - clock - action[0], *action)
+            sent.append(pool.submit(one, time.monotonic() - clock - action[0], *action))
+    for action in sent:
+        action.result()  # a mistake in this script must not look like fewer actions
     counted = [row for row in done if row[0] >= skip]
     scans = [error is None and took <= 1 for _, kind, took, _, error in counted if kind == "scan"]
     failures = Counter(error for *_, error in counted if error)
