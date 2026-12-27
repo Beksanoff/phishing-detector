@@ -79,7 +79,7 @@ Notes:
 
 ```mermaid
 flowchart LR
-  user(["Browser, smoke_test.py, load_test.py"])
+  user(["Browser, smoke_test.py"])
   subgraph stack["docker compose, project phishdet-triage"]
     api["api: Spring Boot 4.2, Java 25<br/>sign-in, /api/*, /healthz, /readyz, the React UI"]
     subgraph backend["network backend: internal, no route out"]
@@ -210,10 +210,10 @@ the reasons, the order of work, the estimated cost, and what is left out or unce
 | `samples/` | Fifteen synthetic samples (13 emails with headers, 2 body-only texts). |
 | `tests/` | pytest: the detector, the detector service and the scripts. |
 | `contract_tests/` | The black-box HTTP suite against the API; `oracle.py`, what the API must answer, from the detector library with a history in memory; the differential and fault runs; the log check. |
-| `compose.test.yml`, `tests.Dockerfile` | The test stacks (project `phishdet-test`) and the Python test runner image, driven by `scripts/contract.sh`. |
-| `scripts/` | `contract.sh` (the test runs in compose), `ci_local.sh` (the CI jobs as local commands), `ci_image_check.sh` (the image check), `check_repo.py` (the repository rules), `check_release_age.py` and `lock_requirements.py` (the 7-day rule and the Python locks), `tf_check.sh` (the checks of `infra/`), `smoke_test.py`, `load_test.py`, `fetch_datasets.py` and `evaluate.py` (evaluation). |
+| `compose.test.yml`, `tests.Dockerfile` | The test stacks (project `phishdet-test`) and the Python test runner image, driven by `scripts/contract.sh`. `compose.load.yml` adds the limits of the load test's stack. |
+| `scripts/` | `contract.sh` (the test runs in compose), `ci_local.sh` (the CI jobs as local commands), `ci_image_check.sh` (the image check), `check_repo.py` (the repository rules), `check_release_age.py` and `lock_requirements.py` (the 7-day rule and the Python locks), `tf_check.sh` (the checks of `infra/`), `smoke_test.py`, `load.sh` and `load_test.py` (the load test, [docs/load_test.md](docs/load_test.md)), `fetch_datasets.py` and `evaluate.py` (evaluation). |
 | `infra/` | The target AWS design, as code only: checked with scanners and mocks, never applied. |
-| `docs/` | `aws_target.md` (the design in `infra/`), `evaluation.md`, and `screenshots/` of the submitted version's deployment. |
+| `docs/` | `aws_target.md` (the design in `infra/`), `evaluation.md`, `load_test.md`, and `screenshots/` of the submitted version's deployment. |
 | `.github/workflows/ci.yml` | CI. |
 
 ## Run locally
@@ -507,10 +507,11 @@ python -m pytest -q          # in the environment above: tests/ only (pytest.ini
   against the API, the sign-in suite with two browsers on two instances, the differential run, the fault runs (database
   paused, stopped or unroutable, cache paused or stopped, detector stopped, Cognito paused, unroutable or down together
   with the database, a flood of sign-ins, a slow input, the API stopped under load, slow clients), smoke and the log
-  checks; `all` runs `pytest` and `java`; `load` runs `load_test.py` at 10 and 50 threads (local numbers). The
-  differential run scans a fixed sequence (`contract_tests/scenarios.py`) from an empty database and cache, once with
-  Valkey and once without, and compares every answer and the history with `contract_tests/oracle.py`, which runs the same
-  steps through the detector library with a history in memory.
+  checks; `all` runs `pytest` and `java`. The differential run scans a fixed sequence (`contract_tests/scenarios.py`) from
+  an empty database and cache, once with Valkey and once without, and compares every answer and the history with
+  `contract_tests/oracle.py`, which runs the same steps through the detector library with a history in memory.
+- **The load test** (`scripts/load.sh`, on Linux only): ordinary people at fixed rates against one copy of the API with half
+  a processor or a whole one. [docs/load_test.md](docs/load_test.md) has the rule.
 - **The CI jobs locally**: `bash scripts/ci_local.sh`. It needs Docker with buildx, Python 3.13 (as `python`, or set
   `PYTHON`), gitleaks v8.30.1 on `PATH`, `sha256sum` and `curl`; for `infra/` also terraform 1.17, tflint 0.65,
   checkov 3.4.0 and the AWS provider in the folder that `TF_PLUGIN_DIR` names (only CI downloads it).
@@ -678,8 +679,7 @@ only in part. All this was the same in the submitted version.
   also uses up Cognito's quota, and with 16 places faster than with the 4 of before; but with 4, ordinary people would be
   refused before the processor is busy (calculated). In the same way an admin of any organisation can take both places that an
   instance has for work on accounts.
-- A person has at most 20 sessions; the 21st sign-in ends the one used least recently. `load_test.py` signs in once per
-  thread, so run it as a person who is signed in nowhere else.
+- A person has at most 20 sessions; the 21st sign-in ends the one used least recently.
 - Every app in the same AWS account and region shares Cognito's quotas, and those for account changes can't be raised:
   two admins of large organisations at once may see "busy". One person with several accounts can use them up on purpose,
   and so delay disables and password changes in every organisation.

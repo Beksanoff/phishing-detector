@@ -1,0 +1,60 @@
+# On top of compose.test.yml for the load test (scripts/load.sh, project phishdet-load): a limit of processor and memory for
+# every container, together at most 6 processors and 8 GB; nobody is root, the database and the cache included. All of them
+# are in one control group of their own, so that load.sh can tell their processor time from other people's.
+x-ours: &ours
+  cgroup_parent: phishdetload.slice
+  mem_limit: 1g
+  memswap_limit: 1g  # no swap
+x-check: &check
+  interval: 30s  # not each 2 s: a check costs processor time too
+  start_period: 60s
+  start_interval: 2s
+x-store: &store
+  <<: *ours
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  healthcheck: *check
+
+services:
+  api:
+    cgroup_parent: phishdetload.slice
+    image: phishdet-load-api
+    cpus: ${API_CPUS:-0.5}  # the size under test; its 2 GB without swap are in compose.test.yml
+    environment:
+      ACCESS_TOKEN_MAX_AGE: "300"
+  migrate: &job
+    <<: *ours
+    image: phishdet-load-api
+    cpus: 0.5
+  first-admin: *job
+  detector:
+    <<: *ours  # 1 GB, as in infra/service/tasks.tf
+    image: phishdet-load-detector
+    cpus: 2
+  cognito:
+    <<: *ours
+    image: phishdet-load-cognito
+    cpus: 0.75
+    healthcheck: *check
+  db-java:
+    <<: *store
+    user: postgres
+    tmpfs: !override ["/var/lib/postgresql:uid=999,gid=999", "/var/run/postgresql:uid=999,gid=999"]
+    cpus: 1
+  cache-java:
+    <<: *store
+    user: valkey
+    tmpfs: !override ["/data:uid=999,gid=999"]
+    cpus: 0.5
+  runner:  # stays up, so that its processor time can be read; load.sh starts load_test.py in it
+    <<: *ours
+    image: phishdet-load-runner
+    cpus: 0.75
+    profiles: !reset []
+    init: true
+    command: ["sleep", "infinity"]
+    environment:  # the first admin, as in compose.test.yml
+      PHISHDET_NAME: olga@acme
+      PHISHDET_PASSWORD: ci-only-first-password

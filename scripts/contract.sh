@@ -8,7 +8,6 @@
 #   scripts/contract.sh java       Java integration tests, then contract suite, sign-in with two instances, differential
 #                                  (the API against what contract_tests/oracle.py says it must answer, with and
 #                                  without a cache), faults, smoke and logs
-#   scripts/contract.sh load       load_test.py at 10 and 50 threads against the API (local numbers only)
 #   scripts/contract.sh fixtures   the contract suite, then its recorded responses into frontend/src/api/fixtures (the
 #                                  UI's type-guard tests read them)
 #   scripts/contract.sh all        pytest, java
@@ -363,14 +362,6 @@ PY
     check_saved_logs
 }
 
-cmd_load() {
-    build api detector cognito runner
-    say "load_test.py, 10 and 50 threads, 30 s each: local Docker numbers, not comparable with AWS"
-    reset_java
-    make_people
-    as_olga python scripts/load_test.py http://api:8000 --steps 10,50 --step-seconds 30
-}
-
 cmd_fixtures() {
     build api detector cognito runner
     "${COMPOSE[@]}" up -d --wait api >/dev/null
@@ -386,10 +377,9 @@ cmd_fixtures() {
 case "${1:-}" in
     pytest) trap finish EXIT; cmd_pytest ;;
     java) trap finish EXIT; cmd_java ;;
-    load) trap finish EXIT; cmd_load ;;
     fixtures) trap finish EXIT; cmd_fixtures ;;
     all) trap finish EXIT; cmd_pytest; cmd_java ;;
     down) down ;;
-    *) echo "usage: $0 pytest|java|load|fixtures|all|down" >&2; exit 2 ;;
+    *) echo "usage: $0 pytest|java|fixtures|all|down" >&2; exit 2 ;;
 esac
 say "done: $1"

@@ -1,165 +1,189 @@
-"""Load test of a running API: scans only, in concurrency steps.
+"""Load test of a running API with ordinary people: one step at a fixed rate, one line of JSON.
 
-    python scripts/load_test.py http://localhost:8000 --steps 5,10,20,30,50
-    python scripts/load_test.py http://localhost:8000 --steps 40 --step-seconds 600
+    python scripts/load_test.py http://api:8000 people.json --sign-in 100
+    python scripts/load_test.py http://api:8000 people.json --rate 10.1 --seconds 150 --skip 30 --seed 1
 
-Every worker thread keeps one connection (HTTPS for an https:// URL, plain HTTP for http://) and posts the synthetic
-samples to /api/scan. 80 % of the scans are unique (a random X-Load-Test header changes the email's SHA-256: a cache
-miss and a new history row), 20 % repeat a sample unchanged (cache hits after the first one). The unavailable column
-counts results with history_status "unavailable", busy the answers that ask to try again: 503 with Retry-After (many
-workers refreshing their sign-in at once) and 429 (one person has at most 16 open scans on an instance, and all the
-workers are one person). The worker waits and goes on. At most 50 threads; only for your own deployment.
+An ordinary person works with the page for an hour: checks 8 mails, looks at the history twice and opens the page once.
+That is 11 actions or 15 requests, so one action a second stands for 327 people at work in the same hour.
 
-Every worker signs in for itself as PHISHDET_NAME with PHISHDET_PASSWORD (from the environment, as smoke_test.py),
-before the step's time starts, and signs out after it. Use a person kept for load tests: with more than 20 sessions
-Cognito ends the ones that person used least recently, their own browsers' among them.
+The moments (Poisson), the kinds of action, the mails' sizes and the people are drawn before the step from the seed. Up to
+200 threads send at these moments, whether or not earlier answers have come, and every time counts from the planned
+moment: an API that stands still makes all the requests of that time slow, not only one. When all the threads wait for the
+API, that wait counts too. "sent_in_50ms" is about the generator alone: whether it handed its actions out in time. Each
+mail is new, so no answer comes from the cache. RENEW of the actions carry the person's first access cookie, older than 5 minutes, and make the API
+renew the sign-in: with 11 actions an hour at random moments so many come more than 5 minutes after the last renewal.
+
+A step has passed (exit 0, else 1) when 95 % of the scans were answered whole within 1 s and at most 0.5 % of the actions
+failed. Failed is every status but 200, a history that is "unavailable", and no whole answer within 10 s.
+
+--sign-in makes that many analysts, once, as the admin PHISHDET_NAME with the temporary PHISHDET_PASSWORD, and keeps their
+cookies in the file. They last 8 hours. Signing in is not part of the load. Only for your own deployment.
 """
 
 from __future__ import annotations
 
 import argparse
+import email
 import http.client
 import json
+import os
 import random
+import secrets
 import sys
 import threading
 import time
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from email.message import EmailMessage
+from email.policy import SMTP
 from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from smoke_test import SAMPLES, cookie_header, credentials, multipart, refuse_temporary_password, take_cookies  # noqa: E402
+from smoke_test import JSON, SAMPLES, cookie_header, credentials, multipart, request, take_cookies  # noqa: E402
 
-MAX_THREADS = 50
-UNIQUE_SHARE = 0.8
-
-
-def percentile(values: list[float], q: float) -> float:
-    if not values:
-        return float("nan")
-    ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, int(q * len(ordered)))]
+KINDS = {"scan": 8, "history": 2, "page": 1}  # an hour of one person
+SIZES = {15_000: 60, 100_000: 30, 800_000: 10}  # bytes of a mail, and its share in percent
+RENEW = 0.52
+THREADS, GIVE_UP, IDLE = 200, 10, 60  # seconds: no answer; a connection is kept, as the load balancer does (its limit)
+MARK = b"0" * 32
+local = threading.local()
 
 
-def connect(url) -> http.client.HTTPConnection:
-    if url.scheme == "http":
-        return http.client.HTTPConnection(url.hostname, url.port or 80, timeout=30)
-    return http.client.HTTPSConnection(url.hostname, url.port or 443, timeout=30)
+def mail(sample: bytes, size: int, rng: random.Random) -> tuple[bytes, bytes, str]:
+    """A sample's sender, subject and text, with an HTML part and an attachment of random bytes up to the size: the form
+    before and after the place of a random header, and its content type."""
+    old, new = email.message_from_bytes(sample, policy=SMTP), EmailMessage(policy=SMTP)
+    for name in ("Authentication-Results", "From", "Reply-To", "To", "Subject", "Date"):
+        if old[name]:
+            new[name] = old[name]
+    part = old.get_body(("plain", "html"))
+    text = part.get_content() if part else sample.decode()
+    new.set_content(text)
+    new.add_alternative("<html><body>" + "".join(f"<p>{line}</p>" for line in text.splitlines()) + "</body></html>", subtype="html")
+    rest = (size - len(new.as_bytes())) * 57 // 78  # base64: lines of 78 bytes for 57
+    new.add_attachment(rng.randbytes(rest), maintype="application", subtype="pdf", filename="report.pdf")
+    body, content_type = multipart("mail.eml", b"X-Load-Test: " + MARK + b"\r\n" + new.as_bytes())
+    head, _, tail = body.partition(MARK)
+    return head, tail, content_type
 
 
-def sign_in(url, who: bytes, cookies: dict[str, str]) -> None:
-    for _ in range(20):  # more than 5 a second is more than one instance signs in
-        conn = connect(url)
-        conn.request("POST", "/api/session", body=who, headers={"Content-Type": "application/json"})
-        response = conn.getresponse()
-        answer = response.read()
-        conn.close()
-        if response.status == 200:
-            refuse_temporary_password(answer)
-            take_cookies(cookies, response.headers.get_all("Set-Cookie") or [])
-            return
-        wait = response.headers.get("Retry-After")
-        if not wait:  # any other answer, such as a wrong password's, stays the same
-            break
-        time.sleep(float(wait))
-    sys.exit(f"the sign-in answered {response.status}")
+def plan(rate: float, seconds: float, seed: str, samples: int, people: int, renew: float) -> list[tuple]:
+    """(moment, kind, size, number of the sample, number of the person, with the first cookie), for every action."""
+    rng, at, actions = random.Random(f"{seed} {rate}"), 0.0, []
+    while (at := at + rng.expovariate(rate)) < seconds:
+        actions.append((at, rng.choices(list(KINDS), KINDS.values())[0], rng.choices(list(SIZES), SIZES.values())[0],
+                        rng.randrange(samples), rng.randrange(people), rng.random() < renew))
+    return actions
 
 
-def sign_out(url, cookies: dict[str, str]) -> None:
-    conn = connect(url)
-    conn.request("DELETE", "/api/session", headers={"Cookie": cookie_header(cookies)})
-    conn.getresponse().read()
-    conn.close()
+def ask(url, person: dict, cookies: dict, method: str, path: str, body=None, headers: dict | None = None) -> bytes:
+    """One request on this thread's connection; raises when the answer isn't a whole 200."""
+    if time.monotonic() - getattr(local, "used", 0) > IDLE:
+        local.connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=GIVE_UP)
+    local.used = 0  # a connection that breaks isn't used again
+    local.connection.request(method, path, body, {"Cookie": cookie_header(cookies), **(headers or {})})
+    answer = local.connection.getresponse()
+    data = answer.read()
+    local.used = time.monotonic()
+    if answer.status != 200:
+        raise ValueError(f"{answer.status} {json.loads(data).get('error') if data[:1] == b'{' else ''}")
+    if renewed := answer.headers.get_all("Set-Cookie"):
+        take_cookies(cookies, renewed)
+        person["now"] = dict(cookies)
+    return data
 
 
-def worker(url, cookies: dict[str, str], samples: list[bytes], end: float, results: list, lock: threading.Lock) -> None:
-    rng = random.Random()
-    conn = connect(url)
-    while time.time() < end:
-        raw = rng.choice(samples)
-        if rng.random() < UNIQUE_SHARE:
-            raw = f"X-Load-Test: {uuid.uuid4().hex}\r\n".encode() + raw
-        body, content_type = multipart("mail.eml", raw)
-        started = time.perf_counter()
+def act(url, person: dict, kind: str, form: tuple, stale: bool) -> None:
+    cookies = dict(person["first" if stale else "now"])
+    if kind == "scan":
+        head, tail, content_type = form
+        body = [head, uuid.uuid4().hex.encode(), tail]
+        headers = {"Content-Type": content_type, "Content-Length": str(sum(map(len, body)))}
+        if json.loads(ask(url, person, cookies, "POST", "/api/scan", body, headers)).get("history_status") == "unavailable":
+            raise ValueError("200 history unavailable")
+    elif kind == "history":
+        ask(url, person, cookies, "GET", "/api/history?limit=100")
+    else:  # the page, its script and its styles, then what it asks for
+        page = ask(url, person, cookies, "GET", "/").decode()
+        assets = [part.split('"')[0] for part in page.split('"/assets/')[1:]]
+        for path in [f"/assets/{name}" for name in assets if name.endswith((".js", ".css"))] + ["/api/session", "/api/version"]:
+            ask(url, person, cookies, "GET", path)
+
+
+def step(url, people: list[dict], rate: float, seconds: float, skip: float, seed: str, renew: float) -> dict:
+    rng = random.Random(seed)
+    forms = {(size, i): mail(p.read_bytes(), size, rng) for size in SIZES for i, p in enumerate(sorted(SAMPLES.iterdir()))}
+    actions, done = plan(rate, seconds, seed, len(forms) // len(SIZES), len(people), renew), []
+    begin, clock = time.time(), time.monotonic() + 0.5
+
+    def one(late: float, at: float, kind: str, size: int, sample: int, person: int, stale: bool) -> None:
+        error = None
         try:
-            conn.request("POST", "/api/scan", body=body, headers={"Cookie": cookie_header(cookies), "Content-Type": content_type})
-            response = conn.getresponse()
-            data = response.read()
-            status = response.status
-            take_cookies(cookies, response.headers.get_all("Set-Cookie") or [])
-            if status == 429 or (status == 503 and response.headers.get("Retry-After")):
-                status = "busy"
-                time.sleep(float(response.headers.get("Retry-After") or 1))
-            result = json.loads(data) if status == 200 else {}
-            cached, unavailable = result.get("cached"), result.get("history_status") == "unavailable"
-        except (OSError, http.client.HTTPException, ValueError) as exc:
-            status, cached, unavailable = type(exc).__name__, None, False
-            conn.close()
-            conn = connect(url)
-        with lock:
-            results.append(((time.perf_counter() - started) * 1000, status, cached, unavailable))
-    conn.close()
+            if time.monotonic() - clock - at < GIVE_UP:  # else no thread was free for so long: nobody waits any more
+                act(url, people[person], kind, forms[size, sample], stale)
+        except (OSError, http.client.HTTPException, ValueError) as problem:
+            local.used = 0
+            error = str(problem) if type(problem) is ValueError else type(problem).__name__
+        took = time.monotonic() - clock - at
+        done.append((at, kind, took, late, error or ("no answer in time" if took >= GIVE_UP else None)))
+
+    with ThreadPoolExecutor(THREADS) as pool:
+        for action in actions:
+            time.sleep(max(0.0, clock + action[0] - time.monotonic()))
+            pool.submit(one, time.monotonic() - clock - action[0], *action)
+    counted = [row for row in done if row[0] >= skip]
+    scans = [error is None and took <= 1 for _, kind, took, _, error in counted if kind == "scan"]
+    failures = Counter(error for *_, error in counted if error)
+    result = {"rate": rate, "seconds": seconds, "skip": skip, "seed": seed, "renew": renew, "begin": round(begin),
+              "actions": len(counted), "scans_in_1s": round(sum(scans) / max(1, len(scans)), 4),
+              "failed": round(failures.total() / max(1, len(counted)), 4), "failures": failures,
+              "sent_in_50ms": round(sum(row[3] <= 0.05 for row in counted) / max(1, len(counted)), 4)}
+    for kind in KINDS:
+        times = sorted(row[2] for row in counted if row[1] == kind) or [0.0]
+        result[kind] = {"n": len(times), "p50": round(times[len(times) // 2], 3), "p95": round(times[int(len(times) * 0.95)], 3)}
+    return {**result, "on_time": result["sent_in_50ms"] >= 0.99, "passed": result["scans_in_1s"] >= 0.95 and result["failed"] <= 0.005}
 
 
-def run_step(url, who: bytes, samples: list[bytes], threads: int, seconds: int) -> dict:
-    results: list = []
-    lock = threading.Lock()
-    browsers: list[dict[str, str]] = [{} for _ in range(threads)]
-    for cookies in browsers:
-        sign_in(url, who, cookies)
-    started, end = time.time(), time.time() + seconds
-    pool = [threading.Thread(target=worker, args=(url, cookies, samples, end, results, lock)) for cookies in browsers]
-    for t in pool:
-        t.start()
-    for t in pool:
-        t.join()
-    duration = time.time() - started
-    for cookies in browsers:
-        sign_out(url, cookies)
-    ok = [r for r in results if r[1] == 200]
-    hits = [ms for ms, _, cached, _ in ok if cached]
-    misses = [ms for ms, _, cached, _ in ok if cached is False]
-    return {
-        "threads": threads,
-        "start": time.strftime("%H:%M:%SZ", time.gmtime(started)),
-        "requests": len(results),
-        "rps": len(results) / duration,
-        "p50": percentile([r[0] for r in ok], 0.50),
-        "p95": percentile([r[0] for r in ok], 0.95),
-        "p99": percentile([r[0] for r in ok], 0.99),
-        "errors": dict(Counter(str(r[1]) for r in results if r[1] not in (200, "busy"))),
-        "busy": sum(r[1] == "busy" for r in results),
-        "unavailable": sum(r[3] for r in results),
-        "cached": (len(hits), percentile(hits, 0.50), percentile(hits, 0.95)),
-        "uncached": (len(misses), percentile(misses, 0.50), percentile(misses, 0.95)),
-    }
+def sign_in(base: str, count: int) -> list[dict]:
+    def asked(path: str, cookies: dict, data: dict) -> dict:
+        for _ in range(30):
+            status, body = request(base + path, cookies, json.dumps(data).encode(), JSON)
+            if status not in (429, 503):  # the sign-in is busy: at most five a second
+                break
+            time.sleep(1)
+        return json.loads(body) if status in (200, 201) else sys.exit(f"{path} answered {status}")
+
+    admin, people, who = {}, [], json.loads(credentials())
+    asked("/api/session", admin, {**who, "new_password": secrets.token_urlsafe(18)})
+    for i in range(count):
+        made = asked("/api/users", admin, {"login": f"load-{i:03}", "role": "analyst"})
+        cookies, name = {}, f"load-{i:03}@{who['name'].split('@')[1]}"
+        asked("/api/session", cookies, {"name": name, "password": made["temporary_password"], "new_password": secrets.token_urlsafe(18)})
+        people.append({"first": cookies, "now": dict(cookies)})
+    return people
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("url", help="the API, e.g. http://localhost:8000")
-    parser.add_argument("--steps", default="5,10,20,30,50", help="comma-separated thread counts")
-    parser.add_argument("--step-seconds", type=int, default=60)
-    args = parser.parse_args(argv)
-    steps = [int(s) for s in args.steps.split(",")]
-    if max(steps) > MAX_THREADS:
-        parser.error(f"at most {MAX_THREADS} threads")
-    url = urlsplit(args.url)
-    who = credentials()
-    samples = [p.read_bytes() for p in sorted(SAMPLES.iterdir())]
-
-    print("threads | start | requests | req/s | p50 ms | p95 ms | p99 ms | errors | busy | unavailable | cached n / p50 / p95 | uncached n / p50 / p95")
-    for threads in steps:
-        r = run_step(url, who, samples, threads, args.step_seconds)
-        print(
-            f"{r['threads']} | {r['start']} | {r['requests']} | {r['rps']:.1f} | {r['p50']:.0f} | {r['p95']:.0f} | {r['p99']:.0f} | "
-            f"{r['errors'] or 0} | {r['busy']} | {r['unavailable']} | {r['cached'][0]} / {r['cached'][1]:.0f} / {r['cached'][2]:.0f} | "
-            f"{r['uncached'][0]} / {r['uncached'][1]:.0f} / {r['uncached'][2]:.0f}",
-            flush=True,
-        )
-    return 0
+    parser.add_argument("url", help="the API, e.g. http://api:8000")
+    parser.add_argument("people", type=Path, help="the file with the people's cookies; a step keeps the newest ones there")
+    parser.add_argument("--sign-in", type=int, metavar="COUNT")
+    for name, value in (("--rate", 4.0), ("--seconds", 150.0), ("--skip", 30.0), ("--renew", RENEW)):
+        parser.add_argument(name, type=float, default=value)
+    parser.add_argument("--seed", default="0")
+    args = parser.parse_args()
+    if args.sign_in:
+        people, passed = sign_in(args.url.rstrip("/"), args.sign_in), True
+    else:
+        people = json.loads(args.people.read_text())
+        result = step(urlsplit(args.url), people, args.rate, args.seconds, args.skip, args.seed, args.renew)
+        passed = result["passed"]
+        print(json.dumps(result), flush=True)
+    os.umask(0o077)
+    args.people.write_text(json.dumps(people))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
