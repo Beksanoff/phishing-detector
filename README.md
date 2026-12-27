@@ -81,7 +81,7 @@ Notes:
 flowchart LR
   user(["Browser, smoke_test.py, load_test.py"])
   subgraph stack["docker compose, project phishdet-triage"]
-    api["api: Spring Boot 4.2, Java 25<br/>sign-in, /api/*, /healthz, the React UI"]
+    api["api: Spring Boot 4.2, Java 25<br/>sign-in, /api/*, /healthz, /readyz, the React UI"]
     subgraph backend["network backend: internal, no route out"]
       det["detector: phishing_detector<br/>gunicorn, 4 sync workers, 10 s timeout"]
       db[("db: PostgreSQL 18<br/>volume phishdet-triage_pgdata")]
@@ -110,17 +110,43 @@ flowchart LR
   that changed between the two calls (a rollout) gives 409 and the scan is redone once.
 - **A scan** takes these steps: the cached analysis or a new one, the history check in PostgreSQL, the verdict, the
   analysis cached unless the history was unavailable, and the row recorded, each database step in a transaction of its
-  own that names the person's organisation. No retries on a timeout or a 5xx: a hostile
-  input would cost twice. The detector being down or stuck gives 503 within about 11 s; its sync workers are killed
-  after 10 s, so one slow input stalls one process, not the service.
-- **Bounded waits.** PostgreSQL: a connection within 3 s, statements 3 s, the socket 5 s; Valkey: 1 s, and after one
-  failure a scan skips the cache for the rest of its steps; Cognito: 2 s a call, and a few calls at once. The rest is
-  refused as busy, a sign-in with 429 and everything else with 503: a stranger's flood must not look like a fault of the
-  service, whose alarm on 5xx answers rolls a deployment back. A database outage gives the cautious verdict in about
-  6 s, and a scan with the cache down stays under 5 s (the fault runs check both).
+  own that names the person's organisation. No retries on a timeout or a 5xx: a hostile input would cost twice. The
+  detector being down or stuck gives 503 within about 11 s, or 16 s if it falls silent between the two calls; its sync
+  workers are killed after 10 s, so one slow input stalls one process, not the service.
+- **A start in two steps.** `/healthz` says that the API answers, `/readyz` that people may come: its first slow calls
+  are over. While it starts it calls the sign-in service, fetches the public keys, reads the history, opens all eight
+  connections to the database and has the detector judge a made-up mail, which counts nowhere. After 20 s it counts as
+  ready in any case, and later nothing that fails makes it unready again: no other instance would do better without the
+  database.
+- **Bounded waits.** PostgreSQL: a connection within 3 s, statements 3 s, the socket 5 s; the detector: a connection
+  within 3 s, the analysis 11 s, the verdict 5 s; Valkey: 1 s, and after one failure a scan skips the cache for the rest
+  of its steps; Cognito: 2 s a call, and a few calls at once. The rest is refused as busy, a sign-in with 429 and
+  everything else with 503: a stranger's flood must not look like a fault of the service, whose alarm on 5xx answers
+  rolls a deployment back. A database outage gives the cautious verdict in about 6 s, and a scan with the cache down
+  stays under 5 s (the fault runs check both). Calculated, with everything at its limit: the detector 32 s, if the rules
+  change in the middle and the scan is redone, a silent database 8 s for each of two reads and the write, the renewal of
+  the sign-in 2 s and a silent cache 1 s. That makes 59 s, without the wait for a turn. CloudFront and the load balancer
+  give up after 60 s, and the person then gets a 504; a stop waits only 25 s.
+- **Slow clients.** Every request has a virtual thread, so a client that sends or reads byte by byte holds a connection and
+  some memory, not one of a few threads that everybody shares. A client that falls silent in the middle of a request is
+  given up after 15 s, or up to 30 s inside a multipart form. If its body is missing it gets 408, if its headers are, no
+  answer; the connection is closed at most 15 s later.
+  - A person has at most 16 open scans on an instance, and only one of them reads its body at a time. The seventeenth,
+    and a scan that has waited 10 s for its turn, get 429 `{"error": "too many scans at once; wait for one to finish"}`.
+  - At most 16 scans and history reads work at once, whoever sent them; the others wait.
+  - An instance takes at most 1,000 connections, and the next ones wait. It has 2 GB of memory, half of that for Java's
+    heap: with 1 GB and three quarters for the heap, large mails and clients that didn't read their answers got the
+    container killed. The kernel keeps at most 64 KB of an answer that isn't read (`config/WebConfig.java`).
+  - Virtual threads don't share the processor by time, and on half a processor Java runs them all on one real thread: a
+    costly form would keep the health check waiting for as long as it is read. So eight real threads carry them
+    (`-Djdk.virtualThreadScheduler.parallelism=8` in `backend/Dockerfile`), and the system shares the processor among
+    these.
+  - The image holds the API's jar unpacked. With Spring Boot's loader for jars within a jar, many requests at once could
+    stop a fresh instance for good, because its virtual threads waited for each other (`backend/Dockerfile` has the details).
+  - `contract_tests/slow_clients.py` attacks a running API in nine ways while a normal person works; CI runs a short version.
 - **The schema belongs to the migrate job** (Flyway, V1-V5), which runs as the owner before the API starts; the API
-  never runs DDL and logs in as `phishdet_app`. The `trusted` column is computed by PostgreSQL, so the API needs no
-  poisoning rule of its own.
+  never runs DDL and logs in as `phishdet_app`, a login that the same job makes. The `trusted` column is computed by
+  PostgreSQL, so the API needs no poisoning rule of its own.
 - **Tomcat reads the forms**, and only the one of `POST /api/scan`, after the sign-in check, in memory
   (`backend/src/main/java/phishdet/web/ScanForm.java`; the limits are in `config/WebConfig.java` and `application.yml`).
   The bytes it finds decide the email's SHA-256, its cache key and its history row. So the tests hold forms written as
@@ -160,8 +186,8 @@ without its database, and with a sign-in that is at most 5 minutes old also with
 | PostgreSQL and Cognito | works, cautious; not saved | 503, the cookies stay | 503 | 503, but the cookies are cleared | 503 | 503 |
 | Detector | 503 | works | works | works | works | works |
 
-An API that starts while Cognito is down has no public keys to check a sign-in with, and answers 503 to every call until it
-gets them; one that has them keeps them for up to 10 hours.
+An API that starts while Cognito is down becomes ready without the public keys that a sign-in is checked with, and answers
+503 to every call until it gets them; one that has them keeps them for up to 10 hours.
 
 ### The AWS target
 
@@ -177,9 +203,8 @@ the reasons, the order of work, the estimated cost, and what is left out or unce
 |---|---|
 | `phishing_detector/` | The detector: parser, rule checks (`checks/`), weights and verdict (`scoring.py`), brand and TLD lists (`data/`), command line (`python -m phishing_detector`). Standard library only. |
 | `detector_service/` | `phishing_detector` as an internal HTTP service for the API (Flask on gunicorn), its image, and `requirements.lock`, which the test runner installs too. |
-| `backend/` | The Spring Boot API (Java 25, Gradle with locked and verified dependencies), its Flyway migrations, unit and integration tests, and `Dockerfile` (UI, dependencies, tests, jar, JRE runtime). |
+| `backend/` | The Spring Boot API (Java 25, Gradle with locked and verified dependencies), its Flyway migrations, unit and integration tests, and `Dockerfile` (UI, dependencies, tests, unpacked jar, JRE runtime). |
 | `frontend/` | The React UI (Vite, TypeScript, Tailwind), built into the API's image; `src/api/fixtures` are API responses the contract suite recorded. |
-| `db/init/` | Creates the API's database login when the compose volume is new. |
 | `standin/` | The local stand-in for Amazon Cognito: moto as a server with sessions added, its image and its hash lock. Never shipped. |
 | `docker-compose.yml` | The local stack (project `phishdet-triage`): api, migrate, first-admin, detector, db, cache, cognito. |
 | `samples/` | Fifteen synthetic samples (13 emails with headers, 2 body-only texts). |
@@ -245,9 +270,10 @@ database.
   of that version: its database is the volume `phishdet-triage_pgdata`, and the submitted version's
   `phishing-detector_db-data` is neither mounted nor migrated.
 - **Two database logins.** `POSTGRES_USER` / `POSTGRES_PASSWORD` own the schema; only the `migrate` job uses them.
-  The API logs in as `phishdet_app` with `APP_DB_PASSWORD` and may only read and add scan rows. The login is created
-  when the volume is new (`db/init/10-app-login.sh`), so changing either password later needs `down -v` (and loses the
-  local history), as with the submitted version's stack.
+  The API logs in as `phishdet_app` with `APP_DB_PASSWORD` and may only read and add scan rows. The `migrate` job makes
+  that login after the migrations and gives it the password at every run, so a new `APP_DB_PASSWORD` needs only another
+  `up`. PostgreSQL reads `POSTGRES_PASSWORD` once, when the volume is new: changing that needs `down -v` (and loses the
+  local history).
 - **If `up` stops at `first-admin` or `cognito`**, its log says why (`... logs first-admin cognito`): the rule that the
   name or the password in `.env` breaks, or the ids to put into the compose file.
 - **The stand-in for Cognito keeps people in memory.** When it restarts it knows nobody. Run `up` again: `first-admin`
@@ -266,7 +292,7 @@ database.
   503; **without `CACHE_URL`** it caches nothing (same verdicts, slower); without any `COGNITO_*` and `COOKIE_KEY` it
   starts, but answers every `/api/` call with 503 `sign-in is not configured`. No setting turns the sign-in off.
 
-The API. `/healthz`, the pages, and `POST` and `DELETE /api/session` are open; every other `/api/` call needs a signed-in
+The API. `/healthz`, `/readyz`, the pages, and `POST` and `DELETE /api/session` are open; every other `/api/` call needs a signed-in
 person.
 
 | Call | What it does |
@@ -274,7 +300,8 @@ person.
 | `POST /api/scan` | scans the multipart field `email` or the form field `text`; the result as JSON plus `cached` |
 | `GET /api/history?limit=20` | the latest scans (1 to 100) with who made them: an employee's own ones, for an analyst or an admin the whole organisation's |
 | `GET /api/version` | the app's and the rules' version |
-| `GET /healthz` | exactly `{"status":"ok"}` |
+| `GET /healthz` | exactly `{"status":"ok"}` as soon as the API answers |
+| `GET /readyz` | the same once the first slow calls are over, 503 before that; an instance that stops takes no new connections |
 | `POST /api/session` | signs in: JSON `name`, `password` and, with a temporary password, `new_password` |
 | `GET /api/session` | who is signed in |
 | `DELETE /api/session` | signs this browser out |
@@ -369,8 +396,8 @@ What a client notices, each pinned by the contract suite (`contract_tests/test_c
   doesn't. A name that comes out empty, or is nothing but spaces and tabs, counts as no file chosen: the `text` field is
   scanned.
 - **Errors** are JSON `{"error": ...}`, 404, 405 and 500 too, with the security headers and a request id. The detector
-  down or stuck gives 503 `{"error": "the analysis service is unavailable"}` within about 11 s; a crash in the rules
-  gives 500 `{"error": "the analysis failed"}`.
+  down or stuck gives 503 `{"error": "the analysis service is unavailable"}` within about 11 s, or 16 s if it falls silent
+  between its two calls; a crash in the rules gives 500 `{"error": "the analysis failed"}`.
 - **Tomcat answers some requests itself**, before the sign-in check and without the API's JSON or headers: 400 for a raw
   character that must be percent-encoded (such as `|` in the query), or a repeated `Host` or `Content-Length`. `TRACE`
   (405) and a repeated `Content-Type` (400) are refused before the sign-in check too, but with the API's JSON and headers.
@@ -458,8 +485,10 @@ Network on; each lock lists only releases at least 7 days old.
   that one command, because `@tailwindcss/oxide-wasm32-wasi` bundles its own packages. `npm ci` in the image build
   runs with `allow-remote=none`. After any regeneration, `python scripts/check_release_age.py frontend/package-lock.json`
   must pass: it fails on any package resolved from outside the npm registry or without a sha512 hash.
-- Gradle: `./gradlew dependencies --write-locks` and `--write-verification-metadata sha256` inside the JDK image, then
-  compare the new hashes with the checksum files on Maven Central before committing.
+- Gradle, inside the JDK image and in one command, because a changed version doesn't pass the old list of hashes:
+  `./gradlew --write-locks --write-verification-metadata sha256 dependencies resolveDependencies`. Empty `<components>`
+  first, so that the old versions leave the list, and start with an empty Gradle cache: Gradle leaves out the parent
+  POMs that it has already read. Then compare the new hashes with the checksum files on Maven Central before committing.
 - `python scripts/check_release_age.py <locks>` checks the 7-day rule against the registries for every lock.
 
 ### Tests
@@ -477,11 +506,11 @@ python -m pytest -q          # in the environment above: tests/ only (pytest.ini
   `java` runs the Java integration tests against PostgreSQL, Valkey and the stand-in for Cognito, the contract suite
   against the API, the sign-in suite with two browsers on two instances, the differential run, the fault runs (database
   paused, stopped or unroutable, cache paused or stopped, detector stopped, Cognito paused, unroutable or down together
-  with the database, a flood of sign-ins, a slow input, the API stopped under load), smoke and the log checks; `all` runs `pytest` and `java`; `load` runs
-  `load_test.py` at 10 and 50 threads (local numbers). The differential run scans a fixed sequence
-  (`contract_tests/scenarios.py`) from an empty database and cache, once with Valkey and once without, and compares
-  every answer and the history with `contract_tests/oracle.py`, which runs the same steps through the detector library
-  with a history in memory.
+  with the database, a flood of sign-ins, a slow input, the API stopped under load, slow clients), smoke and the log
+  checks; `all` runs `pytest` and `java`; `load` runs `load_test.py` at 10 and 50 threads (local numbers). The
+  differential run scans a fixed sequence (`contract_tests/scenarios.py`) from an empty database and cache, once with
+  Valkey and once without, and compares every answer and the history with `contract_tests/oracle.py`, which runs the same
+  steps through the detector library with a history in memory.
 - **The CI jobs locally**: `bash scripts/ci_local.sh`. It needs Docker with buildx, Python 3.13 (as `python`, or set
   `PYTHON`), gitleaks v8.30.1 on `PATH`, `sha256sum` and `curl`; for `infra/` also terraform 1.17, tflint 0.65,
   checkov 3.4.0 and the AWS provider in the folder that `TF_PLUGIN_DIR` names (only CI downloads it).
@@ -495,8 +524,8 @@ The tests were run on Linux (containers) and on Windows (Git Bash with Docker De
 - **tests**: Python from the hash-locked files (`detector_service/requirements.lock` and `requirements-dev.lock`);
 - **images**: the API and the detector, each built for linux/amd64 and started with the hardening flags (read-only
   root, /tmp in memory, no capabilities, no privilege gain) and no database, cache or detector. The image's own user
-  must be 10001, for a runtime that passes no `--user`; `/healthz` must be exactly `{"status":"ok"}` and the container
-  healthy (`scripts/ci_image_check.sh`);
+  must be 10001, for a runtime that passes no `--user`; `/healthz` must be exactly `{"status":"ok"}`, the container
+  healthy, and the API ready although nothing it calls is there (`scripts/ci_image_check.sh`);
 - **backend**: the API image's `build` stage (`--target build`): the UI checks, the Java unit tests and the jar;
 - **integration**: `scripts/contract.sh all`;
 - **supply**: the repository rules (`scripts/check_repo.py`: every image pinned by digest, in Dockerfiles, compose files
@@ -637,7 +666,8 @@ only in part. All this was the same in the submitted version.
   not been tried. For an organisation the way out is a new first admin whose name nobody can guess; the real end is a
   second factor.
 - Two connections that send wrong passwords without a pause keep the sign-in busy (429) for everybody else. The limit per
-  address at the edge (`infra/service/waf.tf`) counts each IPv6 address alone, so a host with a block of them passes it.
+  address at the edge (`infra/service/waf.tf`) stops one address, not many. IPv6 is off there, because one host has a
+  whole block of its addresses, so a visitor without IPv4 can't open the site.
 - A browser that is left open stays signed in for up to 8 hours; there is no shorter limit for an idle one.
 - After a sign-out that was answered 503 this browser can't try again: its cookies are gone already.
 - A disabled person works on for up to 5 minutes, also in a copy of the cookies made earlier. After a sign-out such a copy
@@ -659,6 +689,97 @@ only in part. All this was the same in the submitted version.
 - The tabs of a browser share the cookies, so they load anew when somebody signs in or out in one of them. A mail that was
   pasted in another tab but not checked yet is lost.
 - People can't be deleted, only disabled; their scans stay.
+
+**5. What slow clients and many scans still allow.**
+
+- The limits are for each person on each instance, not for all people together: several accounts can do more. They bound
+  the memory that one account takes and put its costly forms one after the other, but many requests at full speed still
+  keep the processor busy, and everybody else waits.
+- What follows about attacks, fresh instances, 202 requests, a stop and slow readers was measured in one night on one
+  machine: Spring Boot 4.2.1, half a processor and 2 GB for the API, half a processor for the detector, as in
+  `infra/service/tasks.tf`. The series ran in two parts, because its watchdog stopped it once when other programs needed the
+  machine; nothing was repeated. The connections to the database, the cache and the sign-in service had no TLS there. On AWS
+  they have, so look at `connections_opened` in the log first. The runs with 1,000 connections further down are older, from
+  before Spring Boot 4.2.1, and one of them had 1 GB.
+- Some attacks make the health check slower than the tests ask for: 95 % within 1 s, none over 5 s. Every run had a fresh
+  container, a minute of ordinary use and then the attack for at least a minute, up to about one and a half, until the other
+  person had finished a round of sign-in, scan and history. The connections are counted over all of that time, the other
+  numbers from the 15th second on:
+
+  | Attack | Connections opened | `/healthz`, 95 % within | Slowest | What another person notices |
+  |---|---|---|---|---|
+  | 100 connections of two accounts, mails of 1 MB (3 runs) | 3,700 to 9,200 | 1.1 to 3.5 s | 2.4 to 16 s | the one scan of each run got 503 after 24 to 33 s; 1 of 4 sign-ins got 503 (3 of 11 with the first seconds); the history takes 13 to 17 s |
+  | The same with one account | 4,800 | 3.9 s | 6.7 s | all 3 scans got 503, after 11 to 13 s |
+  | 500 connections, nobody signed in, that ask for the page's script and don't read it (3 runs, one met the rule) | 2,000 | 0.9 to 3.1 s | 1.3 to 6.3 s | a scan takes 0.1 to 0.3 s (0.1 to 0.2 s without the attack) |
+  | 100 connections, nobody signed in, that send the JSON of a sign-in slowly | 320 | 2.0 s | 3.6 s | a scan takes 0.1 s |
+  | 500 of these | 1,600 | 6.0 s | 7.4 s | a scan takes 0.1 s; 1 of 38 sign-ins got 503 |
+  | 100 connections of one account, forms of almost 1 MB without an end | 3,400 | 5.8 s | 8.7 s | a scan takes 3.8 s; 1 of 3 sign-ins got 503 |
+  | 500 of these | 9,300 | 15 s | 25 s | a scan takes 7.6 s; 3 of 5 sign-ins got 503 |
+  | 500 connections of one account, forms byte by byte | 4,500 | 38 s | 38 s | a scan takes 5.3 s; 1 of 3 sign-ins got 503 |
+
+  Times of a scan are medians, and attacks without a number of runs ran once. In the first 15 s, while the connections are
+  being opened, single health checks took up to 57 s. With 100 connections, forms byte by byte just keep the rule for the
+  health check (95 % within 0.97 s), but another person notices them: a sign-in takes 0.7 s instead of 0.03 s, a scan 0.9 s
+  instead of 0.1 s. The other 15 of the 28 runs of `contract_tests/slow_clients.py` met every condition, and no attack got
+  the container killed or stopped it from answering afterwards. The refused scans waited first for one of the 16 shared
+  places and then for the detector, which was at its own limit most of the time; the order is read from the code
+  (`ScanController`), the shares of the two weren't measured.
+
+  At the worst moment of the last attack, its first seconds included, three health checks in a row took longer than the 3 s
+  that ECS gives the container's check, and after three it can replace the instance. All this is one instance; on AWS there
+  are at least three (`infra/service/scaling.tf`). The web firewall there stops an address after about 500 requests in 5 minutes, or 100
+  sign-ins (`infra/service/waf.tf`), but not at once: AWS speaks of
+  [a delay that is usually below 30 s and can be several minutes](https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-type-rate-based-caveats.html).
+  So one address may be enough for three failed checks, and an attack that lasts takes more of them. None of this has been
+  tried on AWS.
+- An instance that has just started answers people without errors now, but slowly. 40 fresh instances, one at a time, got 72
+  requests of two people at once at their first good `/readyz`; the two had signed in on another instance. All 2,880
+  answers were 200, and again a minute later. The slowest of the 72 took 8 s in the median and 20 s at most, and a minute
+  later still 6 s and 15 s: most of the wait comes from so many requests at once, not from the start. An earlier
+  version without `/readyz`, asked at its first good `/healthz`, gave 503 on 18 of 20 instances, for 325 of 1,440 requests.
+  Should it happen after all, one such burst sets off no alarm: failed reads of the history ring after three bad minutes of
+  five, and 5xx answers take a running release back after two of three, each with five of them, which a single burst reaches
+  only with ten or more across the turn of a minute (`infra/service/monitoring.tf`). An alarm that already rings when a
+  release starts makes ECS ignore the alarms for it: then only new tasks that don't get healthy bring the old version back.
+- A burst makes `/healthz` slow for some seconds, whether the detector works or not. With 72 requests at once and a silent
+  detector it took up to 4.7 s in three runs, with a working one up to 7 s, and in an earlier run with a silent one 7.8 s;
+  the container's check waits 3 s and gives up after three failures in a row. In the three runs it never had more than one
+  in a row. So in the first seconds of a burst the health check misses the rule from above, and from the 15th second on it
+  keeps it, with 1 s at most.
+- A burst of 202 requests can be too much for sign-ins on half a processor, and not only just after the start. Two of the 202
+  were sign-ins, and an instance answers 503 when its call to the sign-in service takes longer than 2 s. The same 40
+  instances, about a minute and a half after they were ready:
+
+  | Burst | Instances that refused a sign-in | Slowest request, median | At most |
+  |---|---|---|---|
+  | The first | 9 of 40 (16 of 80 sign-ins) | 3.7 s | 13 s |
+  | The second, 30 s after the end of the first | 0 of 40 | 2.6 s | 6 s |
+
+  The next try, right after the burst, went through each time. Such refusals in three of ten minutes set off the alarm on
+  the sign-in service, although it works.
+- 1,000 connections that send or read slowly keep an instance from everybody else, the health check too (after 30 s
+  without an answer ECS replaces the task), and nobody has to be signed in for them. The limit saves the container from
+  being killed, not the people from waiting. How many of such connections reach it through CloudFront and the load
+  balancer has not been tried.
+- A client that reads nothing and keeps its end open leaves up to 64 KB in the kernel after the API has closed the
+  connection, and such a one no longer counts towards the 1,000. In a test without a load balancer, four rounds of 1,000
+  of them within a minute got a container with 1 GB killed; one with 2 GB lived through eleven in three minutes, with 91
+  MB left. The load balancer has connections of its own to the API; what it does with such clients has not been tried.
+- While one browser tab uploads slowly, the same person's scan in another waits up to 10 s and is then asked to wait.
+  An upload that broke off without closing its connection keeps the turn for 15 s, or up to 30 s in a multipart form:
+  inside a part, Tomcat waits once more for the part's rest when it closes the part.
+- A form that arrives byte by byte may take as long as it likes, and the API's shutdown waits for it for up to 25 s. With 100
+  of them the container took 29 s to stop; ECS kills it after 45 s (`stopTimeout` in `infra/service/tasks.tf`). A single slow
+  form is probably enough for that, because only one form of a person is read at a time; it wasn't measured on its own.
+- A client that takes in only about 4 KB a second can get the page's script cut off. One with an ordinary receive window got
+  two thirds of it before the end came after 57 s; with a very small window it arrived whole at 4, 5, 6 and 30 KB a second.
+  An ordinary window at more than 4 KB a second hasn't been tried.
+- CloudFront closes slow connections too, but AWS names no threshold, so the API doesn't rely on it.
+- An instance that has never had an answer from the detector asks it for its rules version first, for one scan or history
+  read after the other, 2 s each. If the detector takes the connections and stays silent from the instance's start on,
+  many scans at once get their 503 after 42 to 72 s and the history waits for 43 s, not the 11 s from above; on AWS a wait
+  of more than 60 s ends with a 504 from CloudFront or the load balancer. The health check goes on answering, and a
+  detector that refuses connections gives 503 quickly.
 
 ## Assumptions
 

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -44,6 +45,21 @@ class NotConfiguredHttpTest {
     @AfterAll
     static void release() {
         log.close();
+    }
+
+    /** The errors of the first history read and the first call of the detector, or null. Waits for their lines. */
+    static List<Object> errorsOfTheWarmUp(EventLog.Capture log) throws InterruptedException {
+        for (int i = 0; i < 300 && log.events("detector_warmed_up").isEmpty(); i++) {
+            Thread.sleep(100);
+        }
+        return Stream.of("history_warmed_up", "detector_warmed_up").map(event -> log.events(event).getFirst().get("error")).toList();
+    }
+
+    /** Both are looked for under their default names, which nothing has here. */
+    @Test
+    void startsWithoutADatabaseAndADetector() throws InterruptedException {
+        assertThat(new Http(port, "").get("/healthz", Map.of()).status()).isEqualTo(200);
+        assertThat(errorsOfTheWarmUp(log)).containsExactly("CannotCreateTransactionException", "Unavailable");
     }
 
     @Test

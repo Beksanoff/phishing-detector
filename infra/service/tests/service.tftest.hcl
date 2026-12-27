@@ -108,9 +108,9 @@ run "every_container_is_locked_down" {
       for container in local.containers :
       container.readonlyRootFilesystem && container.user == "10001" && container.linuxParameters.capabilities.drop == ["ALL"] &&
       container.linuxParameters.tmpfs[0].containerPath == "/tmp" && container.linuxParameters.tmpfs[0].size == 64 &&
-      container.stopTimeout == 30
+      container.stopTimeout == 45 && tostring(container.memory) == aws_ecs_task_definition.main[container.name].memory
     ])
-    error_message = "Read-only disk, a 64 MiB /tmp in memory, user 10001, no capabilities, 30 s to stop: in all four."
+    error_message = "Read-only disk, a 64 MiB /tmp in memory, user 10001, no capabilities, 45 s to stop, the task's memory: in all four."
   }
 
   assert {
@@ -277,6 +277,11 @@ run "the_first_admin_command" {
   }
 
   assert {
+    condition     = output.release_commands["8_smoke_test"] == "python scripts/smoke_test.py ${output.site_url}"
+    error_message = "The last step: a wrong database password passes both health checks."
+  }
+
+  assert {
     condition     = alltrue([for command in output.release_commands : !strcontains(command, "\"")])
     error_message = "\"terraform output\" prints a double quote with a backslash before it, and a pasted command then fails."
   }
@@ -292,10 +297,16 @@ run "health_checks_where_there_is_a_server" {
 
   assert {
     condition = (
-      strcontains(local.containers.api.healthCheck.command[3], "/dev/tcp/127.0.0.1/8000") && local.containers.api.healthCheck.startPeriod == 90 &&
+      strcontains(local.containers.api.healthCheck.command[3], "/dev/tcp/127.0.0.1/8000") && strcontains(local.containers.api.healthCheck.command[3], "GET /healthz ") && local.containers.api.healthCheck.startPeriod == 120 &&
       strcontains(local.containers.detector.healthCheck.command[3], "127.0.0.1:8080/healthz") && local.containers.detector.healthCheck.startPeriod == 10
     )
     error_message = "ECS ignores the images' own checks, so the api and the detector need theirs here."
+  }
+
+  # The other way round, a slow start would get the container replaced, or people would come before the start is over.
+  assert {
+    condition     = aws_lb_target_group.api.health_check[0].path == "/readyz" && aws_ecs_service.api.health_check_grace_period_seconds == 180
+    error_message = "The load balancer asks whether people may come, the container's check whether the api answers at all."
   }
 
   assert {
@@ -483,6 +494,14 @@ run "a_bad_release_goes_back" {
   }
 
   assert {
+    condition = alltrue([
+      for service in [aws_ecs_service.api, aws_ecs_service.detector] :
+      service.deployment_configuration[0].strategy == "ROLLING" && service.deployment_configuration[0].bake_time_in_minutes == "8"
+    ])
+    error_message = "ECS watches the alarms for 8 minutes more; without the strategy the provider doesn't send the time."
+  }
+
+  assert {
     condition = (
       toset(aws_ecs_service.api.alarms[0].alarm_names) == toset(["triage-alb-5xx", "triage-target-5xx", "triage-scan-errors"]) &&
       toset(aws_ecs_service.detector.alarms[0].alarm_names) == toset(["triage-scan-errors"])
@@ -523,6 +542,11 @@ run "https_only_behind_cloudfront" {
   }
 
   assert {
+    condition     = one(aws_cloudfront_distribution.main.origin).vpc_origin_config[0].origin_read_timeout == 60 && aws_lb.main.idle_timeout == 60
+    error_message = "CloudFront waits for an answer as long as the load balancer does."
+  }
+
+  assert {
     condition = alltrue([
       for rule in concat(values(aws_vpc_security_group_ingress_rule.in), [aws_vpc_security_group_egress_rule.alb_to_api]) :
       rule.cidr_ipv4 == null && rule.cidr_ipv6 == null
@@ -535,16 +559,16 @@ run "the_site_answers_on_its_own_name" {
   command = plan
 
   assert {
-    condition     = aws_cloudfront_distribution.main.aliases == toset(["app.example.com"]) && aws_cloudfront_distribution.main.is_ipv6_enabled
+    condition     = aws_cloudfront_distribution.main.aliases == toset(["app.example.com"])
     error_message = "Without the alias CloudFront refuses the name."
   }
 
   assert {
     condition = (
-      toset(keys(aws_route53_record.site)) == toset(["A", "AAAA"]) &&
-      alltrue([for type, record in aws_route53_record.site : record.type == type && record.name == "app.example.com"])
+      !aws_cloudfront_distribution.main.is_ipv6_enabled &&
+      aws_route53_record.site.type == "A" && aws_route53_record.site.name == "app.example.com"
     )
-    error_message = "An address record for IPv4 and one for IPv6."
+    error_message = "IPv4 only: the limits per address count each IPv6 address alone, and one host has a whole block of them."
   }
 
   assert {
@@ -759,8 +783,7 @@ run "failures_in_the_log_become_metrics" {
   assert {
     condition = (
       toset(local.log_metrics.SignInServiceErrors) == toset(["idp_unavailable", "jwks_unavailable", "session_tracking_off", "unexpected_challenge"]) &&
-      aws_cloudwatch_metric_alarm.main["sign_in_service_errors"].metric_name == "SignInServiceErrors" &&
-      aws_cloudwatch_metric_alarm.main["sign_in_service_errors"].threshold == 3 && aws_cloudwatch_metric_alarm.main["sign_in_service_errors"].period == 300
+      aws_cloudwatch_metric_alarm.main["sign_in_service_errors"].metric_name == "SignInServiceErrors"
     )
     error_message = "The four ways in which nobody can sign in ring."
   }
@@ -768,6 +791,54 @@ run "failures_in_the_log_become_metrics" {
   assert {
     condition     = toset(local.log_metrics.ScanErrors) == toset(["detector_unavailable", "analysis_failed", "sha_mismatch", "unhandled_error"])
     error_message = "The four ways a scan fails."
+  }
+}
+
+run "the_api_has_twice_the_memory" {
+  command = plan
+
+  assert {
+    condition     = { for name, task in aws_ecs_task_definition.main : name => "${task.cpu}/${task.memory}" } == { api = "512/2048", detector = "512/1024", migrate = "512/1024", first-admin = "512/1024" }
+    error_message = "CPU units and MiB, as measured; the price in docs/aws_target.md is for these."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.main["api_memory"].metric_name == "MemoryUtilization" && aws_cloudwatch_metric_alarm.main["api_memory"].statistic == "Maximum" &&
+      aws_cloudwatch_metric_alarm.main["api_memory"].dimensions == tomap({ ClusterName = "triage", ServiceName = "api" }) && aws_cloudwatch_metric_alarm.main["api_memory"].threshold == 85 &&
+      aws_cloudwatch_metric_alarm.main["api_memory"].datapoints_to_alarm == 2 && aws_cloudwatch_metric_alarm.main["api_memory"].evaluation_periods == 3
+    )
+    error_message = "The fullest task counts, not the average of all."
+  }
+}
+
+run "a_short_burst_of_errors_rings_nobody" {
+  command = plan
+
+  assert {
+    condition = {
+      for name in ["alb_5xx", "target_5xx", "history_errors", "sign_in_service_errors", "scan_errors"] : name => join(" ", [
+        aws_cloudwatch_metric_alarm.main[name].statistic, aws_cloudwatch_metric_alarm.main[name].threshold,
+        "in", aws_cloudwatch_metric_alarm.main[name].period, "s,",
+        coalesce(aws_cloudwatch_metric_alarm.main[name].datapoints_to_alarm, aws_cloudwatch_metric_alarm.main[name].evaluation_periods),
+        "of", aws_cloudwatch_metric_alarm.main[name].evaluation_periods,
+      ])
+      } == {
+      alb_5xx                = "Sum 5 in 60 s, 2 of 3"
+      target_5xx             = "Sum 5 in 60 s, 2 of 3"
+      history_errors         = "Sum 1 in 60 s, 3 of 5"
+      sign_in_service_errors = "Sum 1 in 60 s, 3 of 10"
+      scan_errors            = "Sum 5 in 60 s, 3 of 3"
+    }
+    error_message = "Bad minutes count, not single events: one alone would send a mail for every busy moment."
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["alb_5xx", "target_5xx", "history_errors", "sign_in_service_errors", "scan_errors"] :
+      aws_cloudwatch_metric_alarm.main[name].comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.main[name].treat_missing_data == "notBreaching"
+    ])
+    error_message = "A minute without an error has no data, and that is a good minute."
   }
 }
 

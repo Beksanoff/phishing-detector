@@ -2,8 +2,7 @@
 # local.containers, and so holds for all four.
 
 locals {
-  # The public certificates of RDS, inside the api image. The image doesn't have the file yet, and the app doesn't read
-  # DB_SSLROOTCERT yet.
+  # The public certificates of RDS in this Region, inside the api image (backend/rds-ca).
   rds_ca_file = "/app/rds-ca.pem"
 
   db_environment = {
@@ -25,6 +24,7 @@ locals {
   tasks = {
     api = {
       repository = "api"
+      memory     = 2048 # half is Java's heap; with 1024 clients that left thousands of answers unread got it killed
       command    = null
       port       = 8000
       environment = merge(local.db_environment, local.cognito_environment, {
@@ -37,13 +37,14 @@ locals {
         COOKIE_KEY  = { name = "cookie_key", json_key = "" }
       }
       # As in backend/Dockerfile: ECS ignores the image's own HEALTHCHECK. The image has no curl. On half a CPU the api
-      # was healthy 28 to 67 s after its start (local runs).
+      # answered up to 91 s after its start (local runs).
       health_command = ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /healthz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"ok\"' <&3"]
-      health_start   = 90
+      health_start   = 120
     }
 
     detector = {
       repository     = "detector"
+      memory         = 1024
       command        = null
       port           = 8080
       environment    = { DETECTOR_WORKERS = "4" }
@@ -55,13 +56,14 @@ locals {
     # Runs once per release and exits; its exit code is the result, so it has no port and no health check.
     migrate = {
       repository  = "api"
+      memory      = 1024
       command     = ["--spring.profiles.active=migrate"]
       port        = null
       environment = local.db_environment
       secrets = {
         DB_MIGRATION_USER     = { name = "db_owner", json_key = "username" }
         DB_MIGRATION_PASSWORD = { name = "db_owner", json_key = "password" }
-        APP_DB_PASSWORD       = { name = "db_app", json_key = "" } # the job can't set this password yet
+        APP_DB_PASSWORD       = { name = "db_app", json_key = "" } # for phishdet_app, the login that the api uses
       }
       health_command = null
       health_start   = null
@@ -72,6 +74,7 @@ locals {
     # reads this repository.
     first-admin = {
       repository  = "api"
+      memory      = 1024
       command     = ["--spring.profiles.active=first-admin"]
       port        = null
       environment = local.cognito_environment
@@ -88,9 +91,10 @@ locals {
       name                   = name
       image                  = "${local.platform.repository_urls[task.repository]}@${var.image_digests[task.repository]}"
       essential              = true
+      memory                 = task.memory # the container's own limit, from which Java takes its share for the heap
       user                   = "10001"
       readonlyRootFilesystem = true
-      stopTimeout            = 30 # the api finishes its requests within 25 s of SIGTERM
+      stopTimeout            = 45 # the api waits 25 s for open requests; its whole stop with endless ones took 29 s (locally)
       linuxParameters = {
         capabilities = { drop = ["ALL"] }
         # Fargate has had tmpfs since January 2026. The options are Docker's own defaults, the same as in compose.
@@ -139,9 +143,9 @@ resource "aws_ecs_task_definition" "main" {
   task_role_arn            = contains(keys(local.task_policies), each.key) ? aws_iam_role.task[each.key].arn : null
   container_definitions    = jsonencode([local.containers[each.key]])
 
-  # A guess to start from, the same for all four.
+  # The api's size is measured in local runs, the others' are a guess to start from.
   cpu    = 512
-  memory = 1024
+  memory = each.value.memory
 
   # A new revision leaves the old one active, so a rollback has something to go back to.
   skip_destroy = true

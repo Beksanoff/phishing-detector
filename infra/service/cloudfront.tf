@@ -76,7 +76,7 @@ resource "aws_cloudfront_distribution" "main" {
   aliases         = [var.domain_name]
   price_class     = "PriceClass_100"
   http_version    = "http2and3"
-  is_ipv6_enabled = true
+  is_ipv6_enabled = false # the web firewall counts each IPv6 address alone, and one host has a whole block of them
   web_acl_id      = aws_wafv2_web_acl.main.arn
 
   origin {
@@ -84,7 +84,8 @@ resource "aws_cloudfront_distribution" "main" {
     domain_name = aws_lb.main.dns_name
 
     vpc_origin_config {
-      vpc_origin_id = aws_cloudfront_vpc_origin.alb.id
+      vpc_origin_id       = aws_cloudfront_vpc_origin.alb.id
+      origin_read_timeout = 60 # as long as the load balancer waits; the default of 30 s would cut off a slow scan
     }
   }
 

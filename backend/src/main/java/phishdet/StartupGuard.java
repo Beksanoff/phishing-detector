@@ -1,6 +1,12 @@
 package phishdet;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -8,28 +14,59 @@ import phishdet.config.Env;
 
 /**
  * Settings the API doesn't support make it refuse to start, rather than run with less than its owner meant:
- * AUTH_SECRET_ARN and DB_SECRET_ARN, which name credentials in Secrets Manager that the API can't read, and sign-in
- * settings (COGNITO_*, COOKIE_KEY) that are incomplete or unsafe. No reason repeats a value.
+ * AUTH_SECRET_ARN and DB_SECRET_ARN, which name credentials in Secrets Manager that the API can't read, a DB_SSLMODE that
+ * the driver doesn't know, a check of the database's certificate without the authority's own or the other way round, a
+ * migrate job without a password for the API's login, and sign-in settings (COGNITO_*, COOKIE_KEY) that are incomplete or
+ * unsafe. No reason repeats a value.
  */
 public final class StartupGuard {
 
     private static final List<String> COGNITO = List.of("COGNITO_REGION", "COGNITO_USER_POOL_ID", "COGNITO_CLIENT_ID",
             "COGNITO_ISSUER", "COGNITO_JWKS_URL");
+    /** The driver's values, in any case. An unknown one would only show as a database that never answers. */
+    private static final List<String> SSL_MODES = List.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
     /** About 256 random bits from "openssl rand -base64 32" or from Terraform's letters and digits. */
     private static final Pattern COOKIE_KEY = Pattern.compile("[A-Za-z0-9+/=_-]{43,}");
 
     private StartupGuard() {
     }
 
-    /** Why the image must not start with this environment, if it mustn't; {@code firstAdmin}: as the first-admin job. */
-    public static Optional<String> refusal(Env env, boolean firstAdmin) {
+    /** The three ways to start the image (PhishdetApplication). */
+    public enum Job { API, MIGRATE, FIRST_ADMIN }
+
+    /** Why the image must not start as this job with this environment, if it mustn't. */
+    public static Optional<String> refusal(Env env, Job job) {
         for (var name : List.of("AUTH_SECRET_ARN", "DB_SECRET_ARN")) {
             if (env.isSet(name)) {
                 return Optional.of(name + " is set, but the API reads no secrets by itself; set DB_USER and DB_PASSWORD,"
                         + " and the COGNITO_* settings for sign-in");
             }
         }
-        return signIn(env, firstAdmin);
+        var sslMode = env.get("DB_SSLMODE", "prefer").toLowerCase(Locale.ROOT);
+        if (!SSL_MODES.contains(sslMode)) {
+            return Optional.of("DB_SSLMODE must be one of " + String.join(", ", SSL_MODES));
+        }
+        boolean checksTheDatabase = sslMode.startsWith("verify-");
+        if (!checksTheDatabase && env.isSet("DB_SSLROOTCERT")) {
+            return Optional.of("DB_SSLROOTCERT is set, but only DB_SSLMODE verify-ca and verify-full check the certificate");
+        }
+        if (checksTheDatabase && !hasCertificates(env.get("DB_SSLROOTCERT", ""))) {
+            return Optional.of("DB_SSLMODE verify-ca and verify-full need DB_SSLROOTCERT: a readable file with the certificates"
+                    + " of the database's authority");
+        }
+        if (job == Job.MIGRATE && !env.isSet("APP_DB_PASSWORD")) {
+            return Optional.of("the migrate job needs APP_DB_PASSWORD, the password for the API's database login");
+        }
+        return signIn(env, job == Job.FIRST_ADMIN);
+    }
+
+    /** Without this check the API would start and only report the history unavailable, scan after scan. */
+    private static boolean hasCertificates(String file) {
+        try (var in = Files.newInputStream(Path.of(file))) {
+            return !CertificateFactory.getInstance("X.509").generateCertificates(in).isEmpty();
+        } catch (IOException | CertificateException unreadable) {
+            return false;
+        }
     }
 
     private static Optional<String> signIn(Env env, boolean firstAdmin) {

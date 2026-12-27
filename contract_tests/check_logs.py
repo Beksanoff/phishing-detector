@@ -3,7 +3,7 @@
 - every line is a JSON object with a string "event";
 - no line holds the unroutable test host, text from the samples, a token, or a secret of the run: the databases'
   passwords, and every person's login, password and cookie (accounts.json and secrets.txt, see conftest.py);
-- failure events carry only the error class and the request id (plus ts, level, operation and reason);
+- failure events carry only the classes of the error and its cause and the request id (plus ts, level, operation and reason);
 - with --phase, the log holds at least the lines that phase writes, so a log that missed a phase fails instead of
   passing quietly; with --events, it holds every (event, request id) a fault phase recorded.
 
@@ -30,13 +30,17 @@ FORBIDDEN = ("10.0.0.5", "eyJ", "unusual sign-in", "examp1ebank", "203.0.113", "
 FAILURE_EVENTS = {"history_read_failed", "history_write_failed", "cache_failed", "cache_decode_failed", "detector_unavailable",
                   "analysis_failed", "unhandled_error", "idp_unavailable", "idp_busy", "jwks_unavailable",
                   "session_tracking_off"}  # fmt: skip
-FAILURE_KEYS = {"event", "error", "request_id", "ts", "level", "operation", "reason"}
+# The API's first calls. None of them may fail while everything they call is there: a start doesn't show it.
+WARM_UP_EVENTS = {"sign_in_warmed_up", "history_warmed_up", "connections_opened", "detector_warmed_up", "scan_warmed_up",
+                  "keys_fetched"}  # fmt: skip
+FAILURE_KEYS = {"event", "error", "cause", "request_id", "ts", "level", "operation", "reason"}
 
 # The least each phase's log holds: (event, status or None) -> lines. Counted from what the phase sends.
 PHASES = {
     # the contract suite with the accounts, then the sign-in suite, on one app container
-    "contract": {("sign_in_stand_in", None): 1, ("sign_in_warmed_up", None): 1, ("request", 200): 230, ("request", 201): 10,
-                 ("request", 400): 37, ("request", 401): 32, ("request", 403): 14, ("request", 404): 21, ("request", 405): 7,
+    "contract": {("api_started", None): 1, ("sign_in_stand_in", None): 1, ("sign_in_warmed_up", None): 1, ("history_warmed_up", None): 1,
+                 ("detector_warmed_up", None): 1, ("connections_opened", None): 1, ("scan_warmed_up", None): 1, ("keys_fetched", None): 1,
+                 ("request", 200): 230, ("request", 201): 10, ("request", 400): 37, ("request", 401): 32, ("request", 403): 14, ("request", 404): 21, ("request", 405): 7,
                  ("request", 409): 5, ("request", 413): 10, ("request", 415): 1, ("request", 500): 1},
     # the second instance, which only the sign-in suite calls
     "second": {("request", 200): 5, ("request", 401): 11},
@@ -51,7 +55,7 @@ PHASES = {
     # the detector: every scan through the API calls it
     "detector": {("detector_request", None): 100},
     # the migrate job: it ran and finished at least once
-    "migrate": {("schema_migrated", None): 1},
+    "migrate": {("schema_migrated", None): 1, ("api_login_set", None): 1},
     # the first-admin job: every start of the stack runs it
     "first-admin": {("session_tracking_on", None): 1, ("organisation_ready", None): 1},
 }  # fmt: skip
@@ -99,8 +103,12 @@ def check(lines, name: str, phase: str | None = None, events_file: str | None = 
                 problems.append(f"line {number}: holds a forbidden string ({record['event']})")
         if record["event"] in FAILURE_EVENTS and not set(record) <= FAILURE_KEYS:
             problems.append(f"line {number}: {record['event']} has extra fields {sorted(set(record) - FAILURE_KEYS)}")
-        if record["event"] in FAILURE_EVENTS and not re.fullmatch(r"\w+", str(record.get("error"))):
-            problems.append(f"line {number}: {record['event']} has more than a class name in its error field")
+        if record["event"] in FAILURE_EVENTS and not all(re.fullmatch(r"\w+", str(record.get(key))) for key in ("error", "cause")):
+            problems.append(f"line {number}: {record['event']} has more than a class name in its error or cause field")
+        if phase == "contract" and record["event"] in WARM_UP_EVENTS and record.get("error") is not None:
+            problems.append(f"line {number}: {record['event']} failed: {record['error']}")
+        if phase == "contract" and record["event"] == "warm_up_unfinished":
+            problems.append(f"line {number}: the first calls took longer than they may")
     requests = {status: n for (event, status), n in sorted(statuses.items(), key=str) if event == "request"}
     print(f"{name}: {sum(events.values())} JSON lines, events {dict(sorted(events.items()))}; "
           f"request statuses {requests}")

@@ -3,7 +3,8 @@
 #   api-b         a second instance of the API, as behind a load balancer: only for the sign-in tests
 #   detector      the Python detector as an internal service (detector_service/Dockerfile)
 #   runner        the Python test runner (tests.Dockerfile): pytest suites and the HTTP contract suite
-#   java-tests    the Java integration tests (backend/Dockerfile, stage test) against db-it, cache-it and cognito
+#   slow-clients  the same, next to the API: clients that send slowly or don't read
+#   java-tests    the Java integration tests (backend/Dockerfile, stage test) against db-it, db-rds, cache-it and cognito
 #   cognito, first-admin  the stand-in for Amazon Cognito (standin/) and the job that makes acme and its first admin
 # Databases and caches keep their data on tmpfs at the images' VOLUME paths, so a stop empties them; the only volume
 # is the runner's `results` (phishdet-test_results), removed by `down -v`. Nothing is published to the host, the
@@ -45,7 +46,8 @@ x-postgres: &postgres
   tmpfs:
     - /var/lib/postgresql
   healthcheck:
-    test: ["CMD-SHELL", "pg_isready -U phishdet -d phishdet"]
+    # Over TCP: the server that runs the init scripts listens on its Unix socket only.
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U phishdet -d phishdet"]
     interval: 2s
     retries: 30
   networks:
@@ -71,7 +73,8 @@ services:
       args:
         APP_VERSION: test
     image: phishdet-test-api
-    mem_limit: 768m
+    mem_limit: 2g  # as on ECS (infra/service/tasks.tf)
+    memswap_limit: 2g  # no swap, as on Fargate
     stop_grace_period: 30s
     environment:
       DB_HOST: db-java
@@ -113,6 +116,7 @@ services:
       DB_NAME: phishdet
       DB_MIGRATION_USER: phishdet
       DB_MIGRATION_PASSWORD: ci-only
+      APP_DB_PASSWORD: ci-only-app  # for phishdet_app, the API's login, which this job makes
     depends_on:
       db-java:
         condition: service_healthy
@@ -154,13 +158,6 @@ services:
 
   db-java:
     <<: *postgres
-    environment:
-      POSTGRES_DB: phishdet
-      POSTGRES_USER: phishdet
-      POSTGRES_PASSWORD: ci-only
-      APP_DB_PASSWORD: ci-only-app  # db/init/10-app-login.sh creates the API's login with it
-    volumes:
-      - ./db/init:/docker-entrypoint-initdb.d:ro
 
   cache-java:
     <<: *valkey
@@ -184,6 +181,7 @@ services:
       - /tmp
     environment:
       TEST_DATABASE_URL: postgresql://phishdet:ci-only@db-it:5432/phishdet
+      TEST_RDS_URL: postgresql://phishdet:ci-only@db-rds:5432/phishdet
       TEST_CACHE_URL: redis://cache-it:6379/0
       <<: *cognito
     networks:
@@ -192,6 +190,17 @@ services:
 
   db-it:
     <<: *postgres
+
+  # Like PostgreSQL on RDS (backend/src/test/rds-like.sh): TLS, an owner who is no superuser, and none of the app's roles.
+  # Its certificate is for the name db-rds only.
+  db-rds:
+    <<: *postgres
+    volumes:
+      - ./backend/src/test/rds-like.sh:/docker-entrypoint-initdb.d/rds-like.sh:ro
+    networks:
+      backend:
+        aliases:
+          - db-another-name
 
   cache-it:
     <<: *valkey
@@ -224,6 +233,12 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     networks:
       - backend  # not idp: the tests change people only through the API
+
+  # The runner inside the API's own network, where it sees how many connections the API holds (contract_tests/slow_clients.py).
+  slow-clients:
+    extends: runner
+    networks: !reset null
+    network_mode: service:api
 
 networks:
   backend:

@@ -66,7 +66,8 @@ No GitHub workflow uses the `ci-…` roles yet: today CI only checks the code, a
 - **Hostile mail must get through.** The web firewall's rules that read request bodies only count. In block mode they
   would refuse every mail over 8 KB and every mail with a script in it. The limit of 1 MiB is the application's (413).
 - **Two limits per address:** one on every path, and a lower one on sign-ins. Cognito itself locks a name after five wrong
-  passwords; the limit is against trying many names.
+  passwords; the limit is against trying many names. IPv6 is off, because the web firewall counts each IPv6 address alone
+  and one host has a whole block of them; a visitor who has no IPv4 can't open the site.
 - **HSTS without preload.** That list takes the whole registered domain, every other site included, for months at least.
 
 ## What is encrypted on the way
@@ -90,7 +91,7 @@ CloudFront checks the load balancer's certificate against the visited name, so d
 
 ## From nothing to running
 
-Needed first: the changes listed under "Still missing in the application", and a domain with a working public Route 53 zone in this account.
+Needed first: a domain with a working public Route 53 zone in this account.
 Each root: copy `terraform.tfvars.example` to `terraform.tfvars`, then `terraform init`, in all but `bootstrap` with
 `-backend-config=../backend.hcl`.
 
@@ -102,21 +103,25 @@ Each root: copy `terraform.tfvars.example` to `terraform.tfvars`, then `terrafor
 4. Build `backend/Dockerfile` and `detector_service/Dockerfile` (linux/amd64), push to `repository_urls`; note the digests.
 5. `service`: apply with the two digests, confirm its own alarm e-mail. Both services start with **0 tasks**.
 6. Run the `release_commands` output in order: note the revisions, run `migrate` (its exit code must be 0), the detector,
-   the api. After each wait, look at the revision again: the wait reports success even when ECS has gone back.
+   the api, the smoke test. After each wait, look at the revision again: the wait reports success even when ECS has gone
+   back. A wait gives up after ten minutes with code 255; a rollout takes longer, so repeat it.
 7. `service`: add `autoscaling_enabled = true` to `terraform.tfvars`, keep it there, and apply again. Only this starts the
    first tasks, three of each, and it creates the alarms on their number. Until then the site answers 503.
 8. The first organisation and its admin: the next section.
 
 **A release** is steps 4 to 6. Terraform only registers the task definitions, so no version starts before its migration.
+The smoke test belongs to it: an api with a wrong database password becomes ready and scans, but saves nothing. On the
+first install it comes last, after the first sign-in.
 
 **A rollback** is `update-service` with the revision noted before the release; old ones stay active. ECS also goes back by
-itself when new tasks don't become healthy or an error alarm rings during the rollout (unless it was already ringing at
-the start). Going back works only if **each version also works with the one before it**: migrations and the detector's
+itself when new tasks don't become healthy, or when an error alarm rings during the rollout or in the 8 minutes after the
+last old task. If one of its alarms is ringing already at the start, ECS doesn't watch any of them for that rollout: an
+urgent fix goes out without this way back. Going back works only if **each version also works with the one before it**: migrations and the detector's
 answers add first and remove one release later. After any rollback put the old digests back into `terraform.tfvars` and
 apply: the release commands always name the newest revision, so a later password change would start the bad version again.
 
 **While the detector is being replaced**, some scans can get a 503: the api doesn't repeat a scan, and Java keeps a
-looked-up address for a while. Setting that time is a task for the application.
+looked-up address for 30 s.
 
 **Secrets** change when a number in `secret_versions` (platform) is raised. Raise `cache` also after a failed apply of
 `platform` or a replaced cache: Terraform can't see that `CACHE_URL` holds an old password or address. For `db_app` run
@@ -147,13 +152,6 @@ has no argument and without which the api lets nobody in. It never changes an ac
 
 If sign-ins ever answer 503 and the api logs `session_tracking_off`, run the same command without `--overrides`: it only
 turns the tracking on again.
-
-## Still missing in the application
-
-- The api image has no `/app/rds-ca.pem`, and the code doesn't read `DB_SSLROOTCERT`, which names it. Until both change,
-  neither the api nor `migrate` connects.
-- `migrate` doesn't use `APP_DB_PASSWORD` yet, so nothing creates the database user `phishdet_app`. When it does, the
-  password must not be in the SQL text: the database logs slow statements, without their values but with their text.
 
 ## When something breaks
 
@@ -204,16 +202,17 @@ Cognito's. Nothing runs now: $0.
 
 | Part | $ a day | $ a month |
 |---|---|---|
-| Six tasks, each 0.5 vCPU and 1 GB | 3.91 | 119 |
+| Three api tasks, each 0.5 vCPU and 2 GB | 2.31 | 70 |
+| Three detector tasks, each 0.5 vCPU and 1 GB | 1.95 | 59 |
 | Private network: five endpoints in three zones, DNS firewall | 3.88 | 118 |
 | Database, Multi-AZ, 20 GB, and cache, two nodes | 1.72 | 52 |
 | Load balancer and web firewall | 1.09 | 33 |
 | Logs, alarms and metrics | 0.36 | 11 |
 | Keys, secrets, DNS zones, images | 0.21 | 7 |
 | Cognito, tier Essentials: free up to 10,000 people who sign in during a month | 0 | 0 |
-| **Total**, added before rounding | **11.16** | **340** |
+| **Total**, added before rounding | **11.51** | **350** |
 
-The budget in `account` warns at 80 % of $100 unless `monthly_budget_usd` is raised: about day 8 if everything runs.
+The budget in `account` warns at 80 % of $100 unless `monthly_budget_usd` is raised: about day 7 if everything runs.
 
 Not in it: the domain, traffic to visitors, log files in S3, the dashboard. The largest parts are priced at
 [Fargate](https://aws.amazon.com/fargate/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/),
@@ -259,10 +258,15 @@ Not in it: the domain, traffic to visitors, log files in S3, the dashboard. The 
   it the database are not made: then take it out together with `log_min_duration_statement`, because without the first the
   second writes logins into the log.
 - The load balancer's `strictest` mode also refuses some harmless but unusual requests. That was not tried on a live one.
+- Tried only against a local PostgreSQL made like RDS (TLS with an authority of its own, an owner who is no superuser):
+  that the api and `migrate` check the database's certificate, and that `migrate` makes the login `phishdet_app`. Whether
+  the real certificate is signed by the authorities in the image (`backend/rds-ca`) shows at the first `migrate`; its log
+  says why it was refused.
 - Not confirmed by AWS's pages: the form of `*` in the DNS firewall's list. Not tried: the web firewall's log bucket in
   another Region (its guide doesn't mention the case), pulling an image through endpoints with our policy, and which
   commands the cache client sends when it connects (the `cache-errors` alarm would show a refusal).
-- Task sizes, the rate limit, scaling targets and alarm thresholds are first guesses, not measurements.
+- The detector's size, the rate limit, scaling targets and alarm thresholds are first guesses, not measurements. The api's
+  2 GB come from local runs with slow clients and large mails. Whether half a CPU is enough for it, a load test has to say.
 
 ## Risks that stay
 

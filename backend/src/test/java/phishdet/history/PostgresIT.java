@@ -20,6 +20,7 @@ import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -29,7 +30,10 @@ import phishdet.config.AppConfig;
 import phishdet.config.Env;
 import phishdet.history.ScanStore.ScanRow;
 import phishdet.history.ScanStore.Signal;
+import phishdet.detector.DetectorClient;
+import phishdet.log.EventLog;
 import phishdet.migrate.MigrationRunner;
+import phishdet.testing.FakeDetector;
 import phishdet.testing.TestDatabase;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -559,6 +563,32 @@ class PostgresIT {
             long started = System.nanoTime();
             assertThatThrownBy(() -> store.trustedFlagShas(ANNA, "x.test", sha('a'), 5)).isInstanceOf(RuntimeException.class);
             assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
+        }
+    }
+
+    /** The made-up person passes the policy, and the first burst of requests finds every connection open. */
+    @Test
+    void theWarmUpAtStartReadsTheHistoryAndLeavesTheWholePoolOpen() throws Exception {
+        try (var db = new TestDatabase()) {
+            migrate(db);
+            try (var pool = pool(db); var detector = new FakeDetector(); var log = EventLog.capture()) {
+                new AppConfig().warmUp(new PostgresScanStore(pool), new DetectorClient(detector.url())).join(Duration.ofSeconds(30));
+                assertThat(log.events("history_warmed_up")).singleElement().satisfies(e -> assertThat(e).containsEntry("error", null));
+                assertThat(log.events("connections_opened")).singleElement().satisfies(e -> assertThat(e).containsEntry("error", null));
+                assertThat(pool.getHikariPoolMXBean().getIdleConnections()).isEqualTo(8);
+            }
+        }
+    }
+
+    /** The pool has no ninth connection: that ends the opening after the pool's 3 s, and the eight are given back. */
+    @Test
+    void openingConnectionsStopsAtTheFirstThatFailsAndGivesTheOthersBack() throws Exception {
+        try (var db = new TestDatabase(); var pool = pool(db)) {
+            var store = new PostgresScanStore(pool);
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> store.openConnections(20)).isInstanceOf(CannotGetJdbcConnectionException.class);
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(6));
+            assertThat(pool.getHikariPoolMXBean().getIdleConnections()).isEqualTo(8);
         }
     }
 

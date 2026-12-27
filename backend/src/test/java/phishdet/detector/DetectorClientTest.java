@@ -18,10 +18,13 @@ import org.junit.jupiter.api.Test;
 
 import com.sun.net.httpserver.HttpServer;
 
+import phishdet.config.AppConfig;
 import phishdet.detector.DetectorClient.HistoryFact;
 import phishdet.log.EventLog;
 import phishdet.testing.Emails;
 import phishdet.testing.FakeDetector;
+import phishdet.testing.MemoryScanStore;
+import phishdet.testing.StuckServer;
 
 /** The detector client against the JDK's HTTP server: answers, the failure mapping and the timeouts. */
 class DetectorClientTest {
@@ -39,7 +42,7 @@ class DetectorClientTest {
     }
 
     private DetectorClient client(Duration analysis, Duration quick) {
-        return new DetectorClient(detector.url(), DetectorClient.CONNECT_TIMEOUT, analysis, quick);
+        return new DetectorClient(detector.url(), DetectorClient.CONNECT_TIMEOUT, analysis, quick, quick);
     }
 
     @Test
@@ -63,6 +66,16 @@ class DetectorClientTest {
         assertThat(client.tracker().current("rid")).isEqualTo("aaaaaaaaaaaa");
         assertThat(client.tracker().current("rid")).isEqualTo("aaaaaaaaaaaa");
         assertThat(detector.versions.get()).isEqualTo(1);
+    }
+
+    /** Otherwise the first request asks for it, on a JVM that has never called anything and within 2 s. */
+    @Test
+    void theWarmUpAtStartFetchesTheVersionForTheRequests() throws InterruptedException {
+        var client = client(Duration.ofSeconds(2), Duration.ofSeconds(2));
+        new AppConfig().warmUp(new MemoryScanStore(), client).join(Duration.ofSeconds(30));
+        assertThat(client.tracker().known()).isEqualTo("aaaaaaaaaaaa");
+        assertThat(detector.analyses.get()).as("one made-up mail").isEqualTo(1);
+        assertThat(detector.facts).as("and its verdict").hasSize(1);
     }
 
     @Test
@@ -138,6 +151,17 @@ class DetectorClientTest {
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(1400)); // not waited out
     }
 
+    /** The head came in time, the body doesn't: Spring's error for that looks like a broken connection. */
+    @Test
+    void anAnswerThatStopsHalfwayIsATimeout() throws IOException {
+        var limit = Duration.ofMillis(1500);
+        try (var server = new StuckServer(StuckServer.Behaviour.BYTE_BY_BYTE)) {
+            var client = new DetectorClient(server.url(), limit, limit, limit, limit);
+            assertThatThrownBy(() -> client.analyze(Emails.plain("Hello.\n"), "rid"))
+                    .isInstanceOfSatisfying(DetectorException.Unavailable.class, u -> assertThat(u.reason()).isEqualTo("timeout"));
+        }
+    }
+
     @Test
     void aConnectionClosedWithoutAnAnswerIsAReset() {
         assertThatThrownBy(() -> client(Duration.ofSeconds(2), Duration.ofSeconds(2)).analyze(Emails.plain("RESET\n"), "rid"))
@@ -150,7 +174,7 @@ class DetectorClientTest {
         try (var socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             port = socket.getLocalPort(); // free again once closed: nothing listens there
         }
-        var client = new DetectorClient("http://127.0.0.1:" + port, DetectorClient.CONNECT_TIMEOUT, Duration.ofSeconds(2), Duration.ofSeconds(2));
+        var client = new DetectorClient("http://127.0.0.1:" + port);
         assertThatThrownBy(() -> client.analyze(Emails.plain("Hello.\n"), "rid"))
                 .isInstanceOfSatisfying(DetectorException.Unavailable.class, u -> assertThat(u.reason()).isEqualTo("connect"));
         assertThatThrownBy(() -> client.tracker().current("rid")).isInstanceOf(DetectorException.Unavailable.class);
@@ -167,9 +191,7 @@ class DetectorClientTest {
         });
         server.start();
         try {
-            var client = new DetectorClient("http://127.0.0.1:" + server.getAddress().getPort(),
-                    DetectorClient.CONNECT_TIMEOUT, Duration.ofSeconds(2),
-                    Duration.ofSeconds(2));
+            var client = new DetectorClient("http://127.0.0.1:" + server.getAddress().getPort());
             assertThatThrownBy(() -> client.analyze(Emails.plain("Hello.\n"), "rid"))
                     .isInstanceOfSatisfying(DetectorException.Unavailable.class, u -> {
                         assertThat(u.reason()).isEqualTo("status");

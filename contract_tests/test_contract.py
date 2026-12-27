@@ -56,17 +56,15 @@ def test_a_cookie_header_that_cannot_be_read_is_nobodys():
 # --- health --------------------------------------------------------------------------------------------------------
 
 
-def test_healthz_is_exactly_status_ok_for_anybody():
-    response = request("GET", "/healthz", browser=None)
+@pytest.mark.parametrize("path", ["/healthz", "/readyz"])
+def test_a_health_check_is_exactly_status_ok_for_anybody(path):
+    response = request("GET", path, browser=None)
     assert response.status == 200 and response.body in (b'{"status":"ok"}', b'{"status":"ok"}\n')
     assert response.json() == {"status": "ok"} and response.header("Content-Type").startswith("application/json")
     assert_security_headers(response)
-    head = request("HEAD", "/healthz", browser=None)
+    head = request("HEAD", path, browser=None)
     assert head.status == 200 and head.body == b""
-
-
-def test_healthz_only_reads():
-    assert_error_body(request("POST", "/healthz", browser=None), 405)
+    assert_error_body(request("POST", path, browser=None), 405)
 
 
 # --- who may call --------------------------------------------------------------------------------------------------
@@ -306,9 +304,9 @@ def test_chunked_urlencoded_bodies_over_1_mib():
 
 
 def test_sixteen_bodies_of_short_pairs_at_once_leave_the_api_up():
-    # 1,048,576 bytes of "a&" each (524,288 pairs, no text field), 16 at once, one per Tomcat thread. The API walks the
-    # pairs one at a time; building them all first took about 30 MB per request. contract.sh checks afterwards that the
-    # API container was never restarted.
+    # 1,048,576 bytes of "a&" each (524,288 pairs, no text field), 16 at once, as many as one person may have open; the API
+    # reads them one after the other, and walks the pairs one at a time: building them all first took about 30 MB per
+    # request. contract.sh checks afterwards that the API container was never restarted.
     body = b"a&" * (MIB // 2)
     with ThreadPoolExecutor(16) as pool:
         answers = list(pool.map(lambda _: request("POST", "/api/scan", body, URLENCODED, timeout=60), range(16)))

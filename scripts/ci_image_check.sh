@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # CI job "images", and scripts/ci_local.sh: build one image, check that its own user is 10001, and start it with the
 # hardening flags (read-only root, /tmp in memory, no capabilities, no privilege gain) and with no database, cache or
-# detector. /healthz must answer exactly {"status":"ok"} and Docker's health status must become
-# healthy. The API without any setting must also refuse every call: sign-in can't be left out by mistake.
+# detector. /healthz must answer exactly {"status":"ok"} and Docker's health status must become healthy. The API's image
+# must start with its JVM options and from unpacked jars, and call itself ready (/readyz) with nothing to warm up with.
+# Without any setting it must refuse every call: sign-in can't be left out by mistake.
 #
 #   scripts/ci_image_check.sh <name> <dockerfile> <container port>     (HOST_PORT overrides the published port)
 set -euo pipefail
@@ -37,11 +38,27 @@ if [[ $user != 10001 ]]; then
     fail "the image's user is '$user', not 10001"
 fi
 
+# Without these options the image works too, until a crafted form or a flood of large mails comes (backend/Dockerfile).
+if [[ $name == api ]]; then
+    entrypoint=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$image")
+    for option in -XX:MaxRAMPercentage=50 -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:MaxJavaStackTraceDepth=10 \
+            -Djdk.virtualThreadScheduler.parallelism=8; do
+        [[ $entrypoint == *"\"$option\""* ]] || fail "the image starts without $option"
+    done
+    # A zip file holds its entries' names as they are. No match counts as 0, and a missing jar as nothing.
+    nested=$(docker run --rm --entrypoint grep "$image" -c BOOT-INF/lib/ /app/phishdet-api.jar) || true
+    [[ $nested == 0 ]] || fail "the libraries are inside /app/phishdet-api.jar: the API could hang (backend/Dockerfile)"
+fi
+
 # A container left by an aborted run would block the name; the trap is set before the run, so it cleans up either way.
 docker rm -f "$container" >/dev/null 2>&1 || true
+settings=()
+if [[ $name == api ]]; then  # the API refuses to start with these when the image lacks the file or can't read it
+    settings=(-e DB_SSLMODE=verify-full -e DB_SSLROOTCERT=/app/rds-ca.pem)
+fi
 trap 'docker logs "$container" 2>&1 | tail -n 20 || true; docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
 docker run -d --name "$container" -p "127.0.0.1:$host_port:$port" --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges "$image" >/dev/null
+    --security-opt no-new-privileges "${settings[@]}" "$image" >/dev/null
 
 probe() {
     curl -sS --connect-timeout 2 --max-time 5 -w ' %{http_code}' "http://127.0.0.1:$host_port$1"
@@ -73,6 +90,12 @@ fi
 
 # There is no way to run the API without sign-in: with nothing configured it is healthy, and refuses every call.
 if [[ $name == api ]]; then
+    for _ in $(seq 40); do
+        body=$(probe /readyz 2>/dev/null) || body="request failed or timed out"
+        [[ $body == *" 200" ]] && break
+        sleep 1
+    done
+    [[ $body == '{"status":"ok"} 200' ]] || fail "/readyz answered '$body': the load balancer would never send anybody"
     body=$(probe /api/version) || fail "/api/version request failed or timed out"
     if [[ $body != '{"error":"sign-in is not configured"} 503' ]]; then
         fail "/api/version answered '$body' without any sign-in settings"
