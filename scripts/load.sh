@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 P=phishdet-load OWNER=${XDG_RUNTIME_DIR:-/tmp}/phishdet-load.pid
-CORES=6-7 SEED=${SEED:-0} RENEW=${RENEW:-0.52}
+CORES=${CORES:-6-7} SEED=${SEED:-0} RENEW=${RENEW:-0.52}
 MIN_IDLE=${MIN_IDLE:-15} MIN_FREE=${MIN_FREE:-3000}  # percent of the machine, MB
 SLICE=/sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/phishdetload.slice  # cgroup_parent in compose.load.yml
 [[ $(docker info -f '{{.SecurityOptions}}') == *rootless* ]] || SLICE=/sys/fs/cgroup/phishdetload.slice

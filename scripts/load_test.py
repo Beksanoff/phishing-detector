@@ -128,7 +128,7 @@ def step(url, people: list[dict], rate: float, seconds: float, skip: float, seed
             local.used = NEVER
             error = str(problem) if type(problem) is ValueError else type(problem).__name__
         took = time.monotonic() - clock - at
-        done.append((at, kind, took, late, error or ("no answer in time" if took >= GIVE_UP else None)))
+        done.append((at, f"scan of {size}" if kind == "scan" else kind, took, late, error or ("no answer in time" if took >= GIVE_UP else None)))
 
     with ThreadPoolExecutor(THREADS) as pool:
         for action in actions:
@@ -137,14 +137,14 @@ def step(url, people: list[dict], rate: float, seconds: float, skip: float, seed
     for action in sent:
         action.result()  # a mistake in this script must not look like fewer actions
     counted = [row for row in done if row[0] >= skip]
-    scans = [error is None and took <= 1 for _, kind, took, _, error in counted if kind == "scan"]
+    scans = [error is None and took <= 1 for _, kind, took, _, error in counted if kind.startswith("scan")]
     failures = Counter(error for *_, error in counted if error)
     result = {"rate": rate, "seconds": seconds, "skip": skip, "seed": seed, "renew": renew, "begin": round(begin),
               "actions": len(counted), "scans_in_1s": round(sum(scans) / max(1, len(scans)), 4),
               "failed": round(failures.total() / max(1, len(counted)), 4), "failures": failures,
               "sent_in_50ms": round(sum(row[3] <= 0.05 for row in counted) / max(1, len(counted)), 4)}
-    for kind in KINDS:
-        times = sorted(row[2] for row in counted if row[1] == kind) or [0.0]
+    for kind in (*KINDS, *(f"scan of {size}" for size in SIZES)):
+        times = sorted(row[2] for row in counted if row[1].startswith(kind)) or [0.0]
         result[kind] = {"n": len(times), "p50": round(times[len(times) // 2], 3), "p95": round(times[int(len(times) * 0.95)], 3)}
     return {**result, "on_time": result["sent_in_50ms"] >= 0.99, "passed": result["scans_in_1s"] >= 0.95 and result["failed"] <= 0.005}
 
