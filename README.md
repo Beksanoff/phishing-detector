@@ -699,14 +699,17 @@ only in part. All this was the same in the submitted version.
   machine: Spring Boot 4.2.1, half a processor and 2 GB for the API, half a processor for the detector, as in
   `infra/service/tasks.tf`. The series ran in two parts, because its watchdog stopped it once when other programs needed the
   machine; nothing was repeated. The connections to the database, the cache and the sign-in service had no TLS there. On AWS
-  they have, so look at `connections_opened` in the log first.
+  they have, so look at `connections_opened` in the log first. The runs with 1,000 connections further down are older, from
+  before Spring Boot 4.2.1, and one of them had 1 GB.
 - Some attacks make the health check slower than the tests ask for: 95 % within 1 s, none over 5 s. Every run had a fresh
-  container, a minute of ordinary use and then a minute of the attack; the numbers are from its 15th second on:
+  container, a minute of ordinary use and then the attack for at least a minute, up to about one and a half, until the other
+  person had finished a round of sign-in, scan and history. The connections are counted over all of that time, the other
+  numbers from the 15th second on:
 
   | Attack | Connections opened | `/healthz`, 95 % within | Slowest | What another person notices |
   |---|---|---|---|---|
-  | 100 connections of two accounts, mails of 1 MB (3 runs) | 3,700 to 9,200 | 1.1 to 3.5 s | 2.4 to 16 s | the one scan of each run got 503 after 24 to 33 s |
-  | The same with one account | 4,800 | 3.9 s | 6.7 s | all 3 scans got 503, after 12 to 13 s |
+  | 100 connections of two accounts, mails of 1 MB (3 runs) | 3,700 to 9,200 | 1.1 to 3.5 s | 2.4 to 16 s | the one scan of each run got 503 after 24 to 33 s; 1 of 4 sign-ins got 503 (3 of 11 with the first seconds); the history takes 13 to 17 s |
+  | The same with one account | 4,800 | 3.9 s | 6.7 s | all 3 scans got 503, after 11 to 13 s |
   | 500 connections, nobody signed in, that ask for the page's script and don't read it (3 runs, one met the rule) | 2,000 | 0.9 to 3.1 s | 1.3 to 6.3 s | a scan takes 0.1 to 0.3 s (0.1 to 0.2 s without the attack) |
   | 100 connections, nobody signed in, that send the JSON of a sign-in slowly | 320 | 2.0 s | 3.6 s | a scan takes 0.1 s |
   | 500 of these | 1,600 | 6.0 s | 7.4 s | a scan takes 0.1 s; 1 of 38 sign-ins got 503 |
@@ -714,18 +717,25 @@ only in part. All this was the same in the submitted version.
   | 500 of these | 9,300 | 15 s | 25 s | a scan takes 7.6 s; 3 of 5 sign-ins got 503 |
   | 500 connections of one account, forms byte by byte | 4,500 | 38 s | 38 s | a scan takes 5.3 s; 1 of 3 sign-ins got 503 |
 
-  Times of a scan are medians, and attacks without a number of runs ran once. With 100 connections, forms byte by byte leave
-  the health check alone, but a scan takes 0.9 s instead of 0.1 s. The other 15 runs of `contract_tests/slow_clients.py`
-  met every condition, and no attack got the container killed or stopped it from answering afterwards. The scans that got
-  503 waited for the detector, which was at its own limit most of the time.
+  Times of a scan are medians, and attacks without a number of runs ran once. In the first 15 s, while the connections are
+  being opened, single health checks took up to 57 s. With 100 connections, forms byte by byte just keep the rule for the
+  health check (95 % within 0.97 s), but another person notices them: a sign-in takes 0.7 s instead of 0.03 s, a scan 0.9 s
+  instead of 0.1 s. The other 15 of the 28 runs of `contract_tests/slow_clients.py` met every condition, and no attack got
+  the container killed or stopped it from answering afterwards. The refused scans waited first for one of the 16 shared
+  places and then for the detector, which was at its own limit most of the time; the order is read from the code
+  (`ScanController`), the shares of the two weren't measured.
 
-  In the last attack three health checks in a row took longer than the 3 s that ECS gives the container's check, and after
-  three it replaces the instance. On AWS the web firewall stops an address after about 500 requests in 5 minutes,
-  or 100 sign-ins (`infra/service/waf.tf`). So a minute of one of these attacks takes 4 to 19 addresses, and a longer one
-  more; half a minute is enough for three failed checks. That has not been tried on AWS.
+  At the worst moment of the last attack, its first seconds included, three health checks in a row took longer than the 3 s
+  that ECS gives the container's check, and after three it can replace the instance. All this is one instance; on AWS there
+  are at least three (`infra/service/scaling.tf`). The web firewall there stops an address after about 500 requests in 5 minutes, or 100
+  sign-ins (`infra/service/waf.tf`), but not at once: AWS speaks of
+  [a delay that is usually below 30 s and can be several minutes](https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-type-rate-based-caveats.html).
+  So one address may be enough for three failed checks, and an attack that lasts takes more of them. None of this has been
+  tried on AWS.
 - An instance that has just started answers people without errors now, but slowly. 40 fresh instances, one at a time, got 72
   requests of two people at once at their first good `/readyz`; the two had signed in on another instance. All 2,880
-  answers were 200, and again a minute later; the slowest of the 72 took 8 s in the median and 20 s at most. An earlier
+  answers were 200, and again a minute later. The slowest of the 72 took 8 s in the median and 20 s at most, and a minute
+  later still 6 s and 15 s: most of the wait comes from so many requests at once, not from the start. An earlier
   version without `/readyz`, asked at its first good `/healthz`, gave 503 on 18 of 20 instances, for 325 of 1,440 requests.
   Should it happen after all, one such burst sets off no alarm: failed reads of the history ring after three bad minutes of
   five, and 5xx answers take a running release back after two of three, each with five of them, which a single burst reaches
@@ -760,8 +770,9 @@ only in part. All this was the same in the submitted version.
   inside a part, Tomcat waits once more for the part's rest when it closes the part.
 - A form that arrives byte by byte may take as long as it likes, and the API's shutdown waits for it for up to 25 s. With 100
   of them the container took 29 s to stop; ECS kills it after 30 s (`stopTimeout` in `infra/service/tasks.tf`).
-- A client that takes in only about 4 KB a second can get the page's script cut off: one of two such readers got two thirds
-  of it, after 57 s. At 5 KB a second and more it arrived whole.
+- A client that takes in only about 4 KB a second can get the page's script cut off. One with an ordinary receive window got
+  two thirds of it before the end came after 57 s; with a very small window it arrived whole at 4, 5, 6 and 30 KB a second.
+  An ordinary window at more than 4 KB a second hasn't been tried.
 - CloudFront closes slow connections too, but AWS names no threshold, so the API doesn't rely on it.
 - An instance that has never had an answer from the detector asks it for its rules version first, for one scan or history
   read after the other, 2 s each. If the detector takes the connections and stays silent from the instance's start on,
