@@ -32,9 +32,15 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --require-hashes -r detector_service/requirements.lock -r requirements-dev.lock
 
-      # tests/ only (pytest.ini): the detector, the detector service and the scripts.
+      # tests/ only (pytest.ini): the detector, the detector service and the scripts. What failed is also an error on the
+      # run's page, which anybody can read without signing in, unlike the log.
       - name: Tests
-        run: .venv/bin/python -m pytest -q -rs
+        run: |
+          code=0
+          .venv/bin/python -m pytest -q -rfs >pytest.out 2>&1 || code=$?
+          cat pytest.out
+          grep -E '^(FAILED|ERROR|E  )' pytest.out | head -n 9 | sed 's/^/::error title=tests::/' || true
+          exit "$code"
 
   images:
     runs-on: ubuntu-latest
