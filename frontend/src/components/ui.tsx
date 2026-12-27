@@ -2,7 +2,7 @@
 // SVG with width attributes, never style attributes, so CSP "default-src 'self'" holds (no inline styles at all).
 // Every server value is rendered as a text node.
 
-import { useId, useState, type DragEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 
 import type { Verdict } from "../api/types";
 import { verdictLabel } from "../lib/format";
@@ -266,10 +266,15 @@ export function BarList({ rows, label }: { rows: { label: string; count: number 
  */
 export function FileDrop({ file, onFile, accept }: { file: File | null; onFile: (file: File | null) => void; accept: string }) {
   const id = useId();
+  const picker = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const drop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setOver(false);
+    // Otherwise picking the same file as before the drop won't fire a change event.
+    if (picker.current) {
+      picker.current.value = "";
+    }
     onFile(event.dataTransfer.files[0] ?? null);
   };
   return (
@@ -287,6 +292,7 @@ export function FileDrop({ file, onFile, accept }: { file: File | null; onFile: 
       </label>
       <span className="text-slate-600"> or drop it here (.eml, .txt)</span>
       <input
+        ref={picker}
         id={id}
         type="file"
         accept={accept}

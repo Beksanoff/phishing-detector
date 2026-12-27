@@ -209,6 +209,29 @@ describe("the scan page", () => {
     expect(screen.queryByText("Result")).toBeNull();
   });
 
+  it("can pick the original file again after dropping a different one", async () => {
+    const fetchMock = api();
+    show("/");
+    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    const picker = screen.getByLabelText<HTMLInputElement>("Choose an email file");
+    const original = mail();
+    chooseFile(original);
+    // jsdom's synthetic file selection doesn't set the native picker's value.
+    Object.defineProperty(picker, "value", { writable: true, value: original.name });
+    const other = new File(["other"], "other.eml");
+    fireEvent.drop(picker, { dataTransfer: { files: [other] } });
+    expect(screen.getByText(other.name)).toBeTruthy();
+    expect(picker.value).toBe("");
+
+    chooseFile(original);
+    expect(screen.getByText(original.name)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Scan" }));
+    await screen.findByText("Result");
+    const sent = sentForm(fetchMock).get("email") as File;
+    expect(sent.name).toBe(original.name);
+    expect(sent.size).toBe(original.size);
+  });
+
   it("scans only the open tab: a file chosen in Upload isn't sent from Paste", async () => {
     const fetchMock = api();
     show("/");
