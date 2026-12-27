@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useLayoutEffect, useState, type FormEvent } from "react";
+import { useMatch } from "react-router";
 
 import { addUser, changeUser, resetPassword, users } from "../api/client";
 import { ROLES, type Person, type Role, type User } from "../api/types";
@@ -16,21 +17,43 @@ type Act = (run: () => Promise<Issued | string>, question?: string) => void;
 
 const SIGNED_OUT = "This signs them out everywhere within 5 minutes.";
 
-/** The people of the admin's own organisation. The server decides who may do this; the page only asks. */
-export function AccountsPage({ person }: { person: Person }) {
+/** Layout survives navigation but is replaced on sign-out, along with any unseen answer. */
+export function useAccountAction() {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["users"], queryFn: users });
+  const onAccounts = useMatch("/accounts") !== null;
   const [issued, setIssued] = useState<Issued | null>(null);
   const [said, setSaid] = useState("");
-  // Every action reads the list again, after an error too: one that broke off may have changed something. gcTime 0: a
-  // temporary password in an answer is kept nowhere but in `issued`, which goes with the page.
+  // Forget a displayed answer on departure. A reply that comes later waits for the first return.
+  useLayoutEffect(() => {
+    if (onAccounts) {
+      return () => {
+        setIssued(null);
+        setSaid("");
+      };
+    }
+  }, [onAccounts]);
   const action = useMutation({
-    mutationFn: (run: () => Promise<Issued | string>) => run(),
+    mutationFn: async (run: () => Promise<Issued | string>) => {
+      const result = await run();
+      // Never put the temporary password in the mutation cache.
+      if (typeof result === "string") {
+        setSaid(result);
+      } else {
+        setIssued(result);
+      }
+    },
     onMutate: () => setSaid(""),
-    onSuccess: (result) => (typeof result === "string" ? setSaid(result) : setIssued(result)),
+    // A failed request may still have changed the list.
     onSettled: () => client.invalidateQueries({ queryKey: ["users"] }),
     gcTime: 0,
   });
+  return { action, issued, setIssued, said };
+}
+
+/** The people of the admin's own organisation. The server decides who may do this; the page only asks. */
+export function AccountsPage({ person, request }: { person: Person; request: ReturnType<typeof useAccountAction> }) {
+  const query = useQuery({ queryKey: ["users"], queryFn: users });
+  const { action, issued, setIssued, said } = request;
   const nameOf = (login: string) => `${login}@${person.organisation}`;
   const act: Act = (run, question) => {
     if (question === undefined || window.confirm(`${question} ${SIGNED_OUT}`)) {
