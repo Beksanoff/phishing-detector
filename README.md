@@ -769,7 +769,8 @@ only in part. All this was the same in the submitted version.
   An upload that broke off without closing its connection keeps the turn for 15 s, or up to 30 s in a multipart form:
   inside a part, Tomcat waits once more for the part's rest when it closes the part.
 - A form that arrives byte by byte may take as long as it likes, and the API's shutdown waits for it for up to 25 s. With 100
-  of them the container took 29 s to stop; ECS kills it after 30 s (`stopTimeout` in `infra/service/tasks.tf`).
+  of them the container took 29 s to stop; ECS kills it after 45 s (`stopTimeout` in `infra/service/tasks.tf`). A single slow
+  form is probably enough for that, because only one form of a person is read at a time; it wasn't measured on its own.
 - A client that takes in only about 4 KB a second can get the page's script cut off. One with an ordinary receive window got
   two thirds of it before the end came after 57 s; with a very small window it arrived whole at 4, 5, 6 and 30 KB a second.
   An ordinary window at more than 4 KB a second hasn't been tried.

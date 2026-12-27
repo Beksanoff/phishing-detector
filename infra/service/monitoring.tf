@@ -99,7 +99,7 @@ locals {
     }
     # The limit is 110. Each api task opens its 8 connections at start: 24 for three tasks, 48 for six. In a rollout at full
     # scale old and new ones hold up to 96 for about two minutes (calculated, not tried): two good checks, 30 s for the old
-    # targets to drain and up to 25 s for their stop. Five minutes mean that the rollout hangs.
+    # targets to drain and up to 45 s for their stop. Five minutes mean that the rollout hangs.
     db_connections = {
       description = "80 of the database's 110 connections are in use."
       namespace   = "AWS/RDS", metric = "DatabaseConnections", dimensions = local.db_dimensions

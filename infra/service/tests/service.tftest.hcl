@@ -108,9 +108,9 @@ run "every_container_is_locked_down" {
       for container in local.containers :
       container.readonlyRootFilesystem && container.user == "10001" && container.linuxParameters.capabilities.drop == ["ALL"] &&
       container.linuxParameters.tmpfs[0].containerPath == "/tmp" && container.linuxParameters.tmpfs[0].size == 64 &&
-      container.stopTimeout == 30 && tostring(container.memory) == aws_ecs_task_definition.main[container.name].memory
+      container.stopTimeout == 45 && tostring(container.memory) == aws_ecs_task_definition.main[container.name].memory
     ])
-    error_message = "Read-only disk, a 64 MiB /tmp in memory, user 10001, no capabilities, 30 s to stop, the task's memory: in all four."
+    error_message = "Read-only disk, a 64 MiB /tmp in memory, user 10001, no capabilities, 45 s to stop, the task's memory: in all four."
   }
 
   assert {

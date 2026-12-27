@@ -94,7 +94,7 @@ locals {
       memory                 = task.memory # the container's own limit, from which Java takes its share for the heap
       user                   = "10001"
       readonlyRootFilesystem = true
-      stopTimeout            = 30 # the api finishes its requests within 25 s of SIGTERM
+      stopTimeout            = 45 # the api waits 25 s for open requests; its whole stop with endless ones took 29 s (locally)
       linuxParameters = {
         capabilities = { drop = ["ALL"] }
         # Fargate has had tmpfs since January 2026. The options are Docker's own defaults, the same as in compose.
