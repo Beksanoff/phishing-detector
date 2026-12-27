@@ -273,9 +273,9 @@ class CognitoTest {
     }
 
     @Test
-    void ofEightRefreshesAtOnceFourReachCognito() throws Exception {
+    void ofTwentyRefreshesAtOnceSixteenReachCognito() throws Exception {
         var held = new CountDownLatch(1);
-        var inside = new CountDownLatch(4);
+        var inside = new CountDownLatch(16);
         fake.on("AdminInitiateAuth", request -> {
             inside.countDown();
             try {
@@ -288,8 +288,8 @@ class CognitoTest {
         var busy = new AtomicInteger();
         var refused = new CountDownLatch(4);
         List<Future<?>> requests = new ArrayList<>();
-        try (var threads = Executors.newFixedThreadPool(8)) {
-            for (int i = 0; i < 8; i++) {
+        try (var threads = Executors.newFixedThreadPool(20)) {
+            for (int i = 0; i < 20; i++) {
                 requests.add(threads.submit(() -> {
                     try (var calls = cognito.forSignedIn("r")) {
                         calls.refresh("refresh");
@@ -300,14 +300,14 @@ class CognitoTest {
                 }));
             }
             assertThat(inside.await(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(refused.await(10, TimeUnit.SECONDS)).as("the others are refused while the four still wait").isTrue();
+            assertThat(refused.await(10, TimeUnit.SECONDS)).as("the others are refused while the sixteen still wait").isTrue();
             held.countDown();
             for (var request : requests) {
                 request.get(10, TimeUnit.SECONDS);
             }
         }
         assertThat(busy).hasValue(4);
-        assertThat(fake.operations()).hasSize(4);
+        assertThat(fake.operations()).hasSize(16);
     }
 
     @Test
@@ -320,7 +320,7 @@ class CognitoTest {
             calls.close(); // gives nothing back
         }
         var open = new ArrayList<Cognito.Calls>();
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 16; i++) {
             open.add(cognito.forSignedIn("r"));
         }
         assertThatThrownBy(() -> cognito.forSignedIn("r")).isInstanceOf(IdpBusy.class);

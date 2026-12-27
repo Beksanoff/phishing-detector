@@ -674,8 +674,10 @@ only in part. All this was the same in the submitted version.
   works for up to 5 minutes; after one that was answered 503, or without any sign-out, for up to 8 hours. A new password,
   a new role, a reset or a disable ends it sooner.
 - Somebody with a real sign-in, even one who was disabled within the last 8 hours, can send stale cookies without a pause
-  and take the 4 places for renewals. Others whose 5 minutes are over then see "busy". In the same way an admin of any
-  organisation can take both places that an instance has for work on accounts.
+  and take the 16 places that an instance has for renewals. Others whose 5 minutes are over then see "busy". Such a person
+  also uses up Cognito's quota, and with 16 places faster than with the 4 of before; but with 4, ordinary people would be
+  refused before the processor is busy (calculated). In the same way an admin of any organisation can take both places that an
+  instance has for work on accounts.
 - A person has at most 20 sessions; the 21st sign-in ends the one used least recently. `load_test.py` signs in once per
   thread, so run it as a person who is signed in nowhere else.
 - Every app in the same AWS account and region shares Cognito's quotas, and those for account changes can't be raised:
