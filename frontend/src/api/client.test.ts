@@ -75,7 +75,7 @@ describe("the client", () => {
       return Promise.resolve(response);
     }));
     const result = expect(history()).rejects.toMatchObject({ status, message: "The request timed out." });
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(120_000);
     await result;
   });
 

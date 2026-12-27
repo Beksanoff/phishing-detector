@@ -41,7 +41,8 @@ function failure(response: Response, body: unknown): ApiError {
 }
 
 async function call(path: string, init: { method?: string; body?: FormData; json?: unknown; timeoutMs?: number } = {}): Promise<unknown> {
-  const { json, timeoutMs = 60_000, ...rest } = init;
+  // Our clock starts before the upload. Leave room for it plus the 60 s CloudFront and ALB timeouts.
+  const { json, timeoutMs = 120_000, ...rest } = init;
   const sent = json === undefined ? rest : { ...rest, body: JSON.stringify(json) };
   // Keep the deadline active through the response body. A timed-out write may already have succeeded.
   const controller = new AbortController();

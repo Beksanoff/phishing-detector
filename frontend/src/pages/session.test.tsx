@@ -132,12 +132,23 @@ describe("the sign-in form", () => {
       { name: "anna@acme", password: "wrong" }, { name: "anna@acme", password: "right" }]);
   });
 
-  it("keeps the submitted credentials together until sign-in finishes", async () => {
-    server({ "GET /api/session": [NOBODY], "POST /api/session": [SILENCE] });
+  it("keeps focus in the password field during sign-in and after a wrong password", async () => {
+    server({ "GET /api/session": [NOBODY] });
     open();
-    await signInAs("ben@acme", "temporary");
-    await waitFor(() => expect(screen.getByLabelText("Name").matches(":disabled")).toBe(true));
-    expect(screen.getByLabelText("Password").matches(":disabled")).toBe(true);
+    const password = await screen.findByLabelText<HTMLInputElement>("Password");
+    let respond!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
+    type("Name", "ben@acme");
+    type("Password", "wrong");
+    password.focus();
+    fireEvent.submit(password.form!);
+    await waitFor(() => expect(password.readOnly).toBe(true));
+    expect(screen.getByLabelText<HTMLInputElement>("Name").readOnly).toBe(true);
+    expect(document.activeElement).toBe(password);
+    respond(Response.json({ error: "wrong name or password" }, { status: 401 }));
+    await screen.findByRole("alert");
+    expect(document.activeElement).toBe(password);
+    expect(password.readOnly).toBe(false);
   });
 
   it("asks for an own password in place of a temporary one", async () => {
@@ -236,7 +247,7 @@ describe("signing out", () => {
     const button = screen.getByRole<HTMLButtonElement>("button", { name: "Scan" });
     vi.useFakeTimers();
     fireEvent.click(button);
-    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(119_999); });
     expect(button.disabled).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(5); });
     expect(screen.getByText("The request timed out.")).toBeTruthy();
@@ -327,6 +338,15 @@ describe("the password page", () => {
     press("Change password");
     return made;
   }
+
+  it("keeps all three password fields read-only while saving", async () => {
+    await change({ "PUT /api/session/password": [SILENCE] });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Change password" });
+    await waitFor(() => expect(button.disabled).toBe(true));
+    for (const label of ["Current password", "New password", "The same password again"]) {
+      expect(screen.getByLabelText<HTMLInputElement>(label).readOnly).toBe(true);
+    }
+  });
 
   it("signs out everywhere, and the next sign-in shows the scan page", async () => {
     const { of } = await change({ "PUT /api/session/password": [[200, { status: "password changed" }]], "POST /api/session": [person("anna")] });
@@ -525,8 +545,8 @@ describe("the accounts page", () => {
     await openAccounts({ "POST /api/users": [SILENCE] });
     type("Login", "cy");
     press("Add");
-    await waitFor(() => expect(screen.getByLabelText("Login").matches(":disabled")).toBe(true));
-    expect(screen.getByLabelText("Role").matches(":disabled")).toBe(true);
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Login").readOnly).toBe(true));
+    expect(screen.getByLabelText<HTMLSelectElement>("Role").disabled).toBe(true);
   });
 
   it("switches every button off while an action runs", async () => {
