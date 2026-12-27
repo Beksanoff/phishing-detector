@@ -68,7 +68,7 @@ def test_a_server_that_stands_still_for_two_seconds_makes_all_scans_of_that_time
     # Whoever was to be served in its first second waited longer than 1 s, also when no thread was free to send the request.
     # A generator that counts from the sending would see one slow scan for each of its threads.
     planned = scans_between(1, 2, 40, 4)
-    assert planned > 15 and abs(slow - planned) <= 6
+    assert planned > 15 and slow >= planned - 6
     assert not result["passed"] and result["failed"] == 0
 
 

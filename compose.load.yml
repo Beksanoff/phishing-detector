@@ -21,21 +21,25 @@ services:
   api:
     cgroup_parent: phishdetload.slice
     image: phishdet-load-api
+    pull_policy: never
     cpus: ${API_CPUS:-0.5}  # the size under test; its 2 GB without swap are in compose.test.yml
     environment:
       ACCESS_TOKEN_MAX_AGE: "300"
   migrate: &job
     <<: *ours
     image: phishdet-load-api
+    pull_policy: never
     cpus: 0.5
   first-admin: *job
   detector:
     <<: *ours  # 1 GB, as in infra/service/tasks.tf
     image: phishdet-load-detector
+    pull_policy: never
     cpus: 2
   cognito:
     <<: *ours
     image: phishdet-load-cognito
+    pull_policy: never
     cpus: 0.75
     healthcheck: *check
   db-java:
@@ -51,6 +55,7 @@ services:
   runner:  # stays up, so that its processor time can be read; load.sh starts load_test.py in it
     <<: *ours
     image: phishdet-load-runner
+    pull_policy: never
     cpus: 0.75
     profiles: !reset []
     init: true
