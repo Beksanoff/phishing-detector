@@ -1,6 +1,7 @@
 # Load test: how many people one copy of the API carries
 
-The rule below was written before the first run. The results come after it.
+The rule below was written before the first run. What changed when the test moved to another machine has a section of its own,
+and the results come last.
 
 **Questions.** How many ordinary people does one copy with half a processor carry (the size in `infra/`)? How many times more
 does a copy with a whole one carry? At what load should copies be added? What do 1,000 checks cost? Do alarms ring during
@@ -56,8 +57,8 @@ else was the limit, and the whole test stops.
 therefore measured with code that is equally warm. When the first rate of a run fails twice, the processor time for each
 planned action there is compared with the one on the last step of the same run: if it was higher by 15 % or more, the API was
 still cold, and the run is void and waits for another night. A new copy in use has no such help, and carries less until it is
-warm. In a trial on another machine, one with half a processor used all of it for about 6 minutes at 84.6 actions a second,
-and went down to its lasting 0.3 after 7 to 8; one with a whole processor needed about 4 minutes at 164.2.
+warm. In a trial on another machine, one with half a processor used all of it for about 5 minutes at 84.6 actions a second,
+and went down to its lasting 0.3 within 7; one with a whole processor needed about 4 minutes at 164.2.
 
 **The order.** First a rehearsal with half a processor: 4 actions a second must pass and 279.2 must not, otherwise nothing
 else begins. One pilot for each size (a minute at every second rate until the first failure) only sets the first rate of the
@@ -80,6 +81,45 @@ answer, fewer is not clear. With such a run of the half one the pair isn't valid
 Biases known beforehand: the hard processor limit of the local containers holds a small copy back more often than Fargate
 does, so the factor measured here is rather too high. The API talks to the database and to the stand-in for Cognito without
 TLS here, which saves it work, so the number of people is rather too high as well.
+
+## Changed before the first run that counts
+
+The rule above is the one for the first machine: 8 processors, shared with others, at night. The test then moved to a runner
+of GitHub Actions with 4 processors and 16 GB. The points below were written down on 2026-12-28 beside the scripts of the
+series, before the first run there and before two short trials of these scripts, whose numbers aren't used. They were moved to
+this file after the runs, with their reasons and without a change of any limit. (The trials named above had run on such
+runners too.) The rates, the mails, the profile, "passed", the warm-up, the pairs with their order and the maximum stayed as
+they are above.
+
+**Why another machine.** On the first one no run ever began: on 28 December the rehearsal at 4 actions a second wasn't valid
+twice. The generator handed out 96.0 and 97.2 % of the actions in time, not 99, while the machine was about 91 % idle. (The
+scans missed their mark too: 91.4 and 93.3 % within 1 s.) A small program that never rests then showed that the host under
+this machine takes processors away, for up to 78 ms at a time, and doesn't report it. On two runners it found no such pause.
+
+- **A probe of the machine.** Each job begins and ends with a minute of that program. More than 3 pauses over 5 ms in which
+  its own processor time ran on: the machine isn't fit. At the start the job then ends before any load; at the end its
+  numbers stay out of the results, and the results say so. Why: on the first machine the fault showed only when the test had
+  begun.
+- **15 % of the machine must be idle.** A step with less isn't valid and counts like one with a helper above 80 %: the run's
+  maximum is "at least" the last rate that passed. Why: the containers' limits add up to 6 processors and the runner has 4,
+  so the machine itself can be the limit. The watchdog doesn't stop the stack for it, because nobody else works there.
+- **One job on one machine instead of nights.** The probe, the rehearsal, the pilots, the six runs, the void ones once more,
+  half an hour, the probe. Why: runners differ, by 1.4 times for the same piece of Python, so both halves of a pair must
+  share one. For the same reason the number of people is given for each model of processor and never averaged over two of
+  them.
+- **Limits of time,** because a job may last 6 hours: no pair begins after its minute 210, no other run after 250, the half
+  hour not after 285, and all ends at 330. A run that was cut off has no result. What is left over goes into a second job,
+  whole pairs only, with its own probe, rehearsal and pilots. There is no third one.
+- **Every job that began a run is reported,** and none is started again because of its numbers.
+- **The pilots decide what the runs can answer.** Pairs of both sizes, if the pilot of the whole processor ended because the
+  API failed with at least 80 % of its processor used, or if it got at least 5 rows further than the one of the half
+  processor. Otherwise the whole one keeps only its pilot, as "at least", and all six runs go to the half one. Why: this
+  machine may be full before a whole processor is, and then pairs can't answer "1.7 times as much?".
+- **The half hour** needs three valid runs of the half processor in the same job; of an even number of runs the lower one in
+  the middle counts as the median. Why: a rate from another machine's runs would say nothing here.
+
+One correction in the text above, which changes no rule: the trial with half a processor had been described as "about 6
+minutes" and "after 7 to 8". Its record says about 5 and within 7. The warm-up of 10 minutes was and is longer than both.
 
 ## Results
 
