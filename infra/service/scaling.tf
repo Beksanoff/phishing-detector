@@ -5,7 +5,9 @@ locals {
     api = {
       metric = "ALBRequestCountPerTarget"
       label  = "${aws_lb.main.arn_suffix}/${aws_lb_target_group.api.arn_suffix}"
-      target = 600 # requests per task and minute; a guess until a load test
+      # Requests per task and minute. Too early by the load test (docs/load_test.md), but it changes only after the scans are
+      # spread over the detectors: until then more api tasks can also mean more detectors at work (docs/aws_target.md).
+      target = 600
     }
     detector = {
       metric = "ECSServiceAverageCPUUtilization"

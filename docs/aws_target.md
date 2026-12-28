@@ -265,8 +265,15 @@ Not in it: the domain, traffic to visitors, log files in S3, the dashboard. The 
 - Not confirmed by AWS's pages: the form of `*` in the DNS firewall's list. Not tried: the web firewall's log bucket in
   another Region (its guide doesn't mention the case), pulling an image through endpoints with our policy, and which
   commands the cache client sends when it connects (the `cache-errors` alarm would show a refusal).
-- The detector's size, the rate limit, scaling targets and alarm thresholds are first guesses, not measurements. The api's
-  2 GB come from local runs with slow clients and large mails. Whether half a CPU is enough for it, a load test has to say.
+- The detector's size and its scaling target, the rate limit and the alarm thresholds are first guesses, not measurements.
+  The api's 2 GB come from local runs with slow clients and large mails. In [the load test](load_test.md), on a machine of
+  GitHub, half a CPU was enough for 110 actions a second; how much it carries on Fargate is open.
+- More detectors than api tasks don't help yet. Java takes one address from the DNS answer and keeps it for 30 s, so
+  each api task sends all its scans to one detector at a time, and two tasks may pick the same one. The average
+  processor use, by which the detectors scale, hides a full one. A detector that ends without a warning makes the scans
+  of its api tasks fail until the 30 s are over. Read in the code and tried locally, not on AWS. Before a first launch
+  the requests have to be spread, and only then the api's scaling target changes: by the load test it adds tasks about 9
+  times too early.
 
 ## Risks that stay
 

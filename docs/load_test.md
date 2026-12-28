@@ -123,4 +123,66 @@ minutes" and "after 7 to 8". Its record says about 5 and within 7. The warm-up o
 
 ## Results
 
-Not run yet.
+**The answers, for this machine.** One warm copy with half a processor carried 110.3 actions a second in three runs of
+three, and 126.0 in none. One with a whole processor carried at least 164.2; then the machine was full. The numbers belong
+to this machine; on AWS they will be others.
+
+**Where.** One job (run 52264536048 of GitHub Actions, 28 December 2026) on an AMD EPYC 7763 with 4 threads on 2 cores and
+16 GB. The images are those of commit 7c6cb15. Both probes found no pause over 5 ms. When the other thread of a core is
+busy, the API is slower; a vCPU of Fargate is probably a thread as well. AWS doesn't say so directly; about the machines of
+EC2 [it does](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-optimize-cpu.html). No run was void or cut off,
+so there was no second job.
+
+| Run | Processors | Passed | Then | Scans within 1 s | 95 % of the scans within | The API used | The detector used | Machine idle |
+|---|---|---|---|---|---|---|---|---|
+| 1 | ½ | 110.3 | 126.0: no | 100 % | 0.18 s | 0.479 | 0.974 | 47 % |
+| 1 | 1 | at least 164.2 | 187.5: machine full | 100 % | 0.15 s | 0.687 | 1.497 | 21 % |
+| 2 | 1 | at least 164.2 | 187.5: machine full | 100 % | 0.15 s | 0.685 | 1.511 | 21 % |
+| 2 | ½ | 110.3 | 126.0: no | 100 % | 0.20 s | 0.472 | 0.976 | 47 % |
+| 3 | ½ | 110.3 | 126.0: no | 95.97 % | 0.81 s | 0.470 | 0.956 | 48 % |
+| 3 | 1 | at least 164.2 | 187.5: machine full | 99.87 % | 0.46 s | 0.708 | 1.518 | 20 % |
+
+The times are those of all scans together, at the last rate that passed. Each "no" is two tries with the same moments and
+mails.
+
+**How many people.** 110.3 actions a second are about 36,000 people at work in the same hour, if each does the 11 actions
+that this test assumes. The assumption is not a measurement, and the number is for one copy: how several share the work
+wasn't tested. The limit lies between 110.3 and 126.0, and at 110.3 there is no room left. The API used 94 to 96 % of its
+processor, and in the third pair 95.97 % of the scans came within 1 s, where 95 are needed; why that run was slower than the
+other two, we don't know.
+
+**1.7 times as much with a whole processor?** By the rule: not clear. It got at least 3 rows further, at least 1.49 times,
+and only 5 rows or more would have been an answer. The pairs were run because the pilot of the half size had stopped at
+74.1, 6 rows below the other one; in the runs, after a longer warm-up, the half size came much further than that.
+
+**The size in `infra/` stays** at half a processor and 2 GB. That was settled before the test: small copies, as long as five
+of them are enough, because three always run, and bigger ones would cost more also when nobody needs the room. The highest
+memory of a half copy in the whole job was 1,304 MB.
+
+**When to add copies.** Half an hour at 66.18 actions a second, 60 % of the maximum, passed: 100.0 % of 87,003 scans within
+1 s, 95 % within 0.048 s, no failed action, 1,253 MB at most. The API used 59.6 % of its processor. So 60 % is a load that
+works, not proof that it is the best one. The target in `infra/service/scaling.tf`, 600 requests a minute for one copy, is
+7.3 actions a second, 9 times below that load; the pilot used 17 to 18 % of the processor at 6.8 and 8.9. It stays for now,
+because the scans have to be spread over the detectors first ([aws_target.md](aws_target.md), "What may not work on a real
+account").
+
+**The detector** needs 1.7 to 2.1 times as much processor time as the API with half a processor, more at high rates. Here it
+was one container with 2.75 processors; copies with half a one, as in `infra/`, weren't tested.
+
+**What 1,000 checks cost,** with the looks at the history and the pages that come with them, in the half hour: 6.2 s of
+processor time in the API, 11.2 in the detector, 1.0 in the database and 0.2 in the cache. The stand-in for Cognito isn't
+counted. This is no price: on AWS idle copies are paid too.
+
+**New copies.** Each warm-up of 10 minutes took 43 to 68 s more processor time than a warm copy needs for the same load
+(calculated from the runs' steps at the same rates). How a cold copy with half a processor does under load wasn't measured
+in this job.
+
+**Alarms.** In the half hour none of those that this test can see would have rung: there was no error, and memory stayed at
+61 %, where the alarm needs 85. But no alarm watches how long an answer takes. In the six failed steps of the half size at
+126.0 one scan in 20 took longer than 1.2 s at best and 10 s at worst, and only 11 of 91,288 actions got a 5xx.
+
+**A fault in the rule itself,** for whoever runs this again: the check for a cold API (15 % more processor time for an
+action) can miss one. About 0.05 processors run at any rate, so an action costs more at a low rate than at a high one, and
+after a failed first rate the run goes down. In the pilot of the half size, whose code was probably not warm yet, an action
+took 4.7 ms at 96.6, where it failed, and 5.1 at 74.1. The check wasn't needed here, because every first rate passed. Before
+another series it needs a warm copy at the same rate to compare with.
