@@ -84,6 +84,50 @@ afterEach(() => {
 });
 
 describe("the scan page", () => {
+  it("keeps a pending scan across navigation without submitting it twice", async () => {
+    const calls = api();
+    show("/");
+    let finish!: (response: Response) => void;
+    calls.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    fireEvent.change(screen.getByLabelText(/Raw email/), { target: { value: "hello" } });
+    const submit = screen.getByRole("button", { name: "Scan" });
+    fireEvent.click(submit);
+    fireEvent.click(submit); // a second click before the button renders as disabled
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(calls.mock.calls.filter(([input]) => urlOf(input) === "/api/scan")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Scan" });
+    expect(button.disabled).toBe(true);
+    expect(screen.getByRole("status").textContent).toBe("Scanning…");
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("hello");
+    fireEvent.click(button);
+    finish(json(BODY_ONLY));
+    await screen.findByText("Result");
+    expect(button.disabled).toBe(false);
+    expect(calls.mock.calls.filter(([input]) => urlOf(input) === "/api/scan")).toHaveLength(1);
+  });
+
+  it("keeps both drafts and shows the result only for the uploaded file", async () => {
+    const calls = api();
+    show("/");
+    fireEvent.change(screen.getByLabelText(/Raw email/), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    chooseFile(mail());
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    expect(screen.getByText("mail.eml")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Scan" }));
+    await screen.findByText("Result");
+    expect((sentForm(calls).get("email") as File).name).toBe("mail.eml");
+    fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    expect(screen.getByText("Result")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("draft");
+    expect(screen.queryByText("Result")).toBeNull();
+  });
+
   it.each(["History", "Dashboard"])("refreshes %s when the scan finishes during its first load", async (page) => {
     let finishScan!: (response: Response) => void;
     let finishFirstRead!: (response: Response) => void;
@@ -112,6 +156,8 @@ describe("the scan page", () => {
     await waitFor(() => expect(reads).toBe(2));
     finishFirstRead(json({ scans: [] }));
     expect(await screen.findByText(page === "History" ? "1 of 1 scans shown" : /\(1 loaded\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    expect(await screen.findByText("Result")).toBeTruthy();
   });
 
   it("keeps a late response with the email that was submitted", async () => {
