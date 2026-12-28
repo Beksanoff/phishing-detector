@@ -95,6 +95,13 @@ def test_a_quick_server_passes_also_on_a_machine_that_has_just_started(server, m
     assert result["actions"] == result["scan"]["n"] + result["history"]["n"] + result["page"]["n"] < 80
 
 
+def test_an_https_address_is_refused_because_a_step_would_send_the_cookies_in_the_clear(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["load_test.py", "https://api.example", "people.json"])
+    with pytest.raises(SystemExit) as stop:
+        load_test.main()
+    assert stop.value.code == 2 and "http://" in capsys.readouterr().err
+
+
 def test_the_plan_depends_on_the_seed_and_the_rate_only():
     first = load_test.plan(20, 100, "1", 15, 100, 0.52)
     assert first == load_test.plan(20, 100, "1", 15, 100, 0.52) != load_test.plan(20, 100, "2", 15, 100, 0.52)

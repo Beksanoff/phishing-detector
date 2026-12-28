@@ -182,6 +182,8 @@ def main() -> int:
         parser.add_argument(name, type=float, default=value)
     parser.add_argument("--seed", default="0")
     args = parser.parse_args()
+    if not args.url.startswith("http://"):
+        parser.error("only http:// addresses: a step doesn't use TLS")  # it would send the cookies in the clear
     if args.sign_in:
         people, passed = sign_in(args.url.rstrip("/"), args.sign_in), True
     else:
