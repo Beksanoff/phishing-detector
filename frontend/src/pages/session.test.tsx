@@ -275,9 +275,15 @@ describe("signing out", () => {
   it("leaves nothing of one person for the next", async () => {
     const row = { ...ROW, sender_domain: "only-anna-saw-this.example" };
     server({ "GET /api/session": [person("anna")], "DELETE /api/session": [[200, { status: "signed out" }]],
+      "POST /api/scan": [[200, fixtures["../api/fixtures/scan_plain_legit.json"]]],
       "POST /api/session": [person("ben")], "GET /api/history": [[200, { scans: [row] }], SILENCE] });
     const { container } = open("/");
     fireEvent.change(await screen.findByLabelText(/Raw email/), { target: { value: "a mail of anna's" } });
+    press("Upload");
+    const file = new File(["hello"], "anna.eml");
+    fireEvent.change(screen.getByLabelText("Choose an email file"), { target: { files: [file] } });
+    press("Scan");
+    await screen.findByText("Result");
     fireEvent.click(screen.getByRole("link", { name: "History" }));
     await screen.findByText("only-anna-saw-this[.]example");
     press("Sign out");
@@ -287,6 +293,8 @@ describe("signing out", () => {
     expect(container.textContent).not.toContain("only-anna");
     fireEvent.click(screen.getByRole("link", { name: "Scan" }));
     expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("");
+    press("Upload");
+    expect(screen.queryByText("Result")).toBeNull();
     expect(container.textContent).not.toContain("anna");
   });
 });
