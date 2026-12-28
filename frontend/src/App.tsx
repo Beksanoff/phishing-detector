@@ -6,7 +6,7 @@ import { ApiError, session, version } from "./api/client";
 import type { Person } from "./api/types";
 import { Banner, Button } from "./components/ui";
 import { SIGN_IN_CALL, useSignOut, type Become } from "./lib/visit";
-import { AccountsPage } from "./pages/AccountsPage";
+import { AccountsPage, useAccountAction } from "./pages/AccountsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { PasswordPage } from "./pages/PasswordPage";
@@ -69,6 +69,7 @@ function Frame({ header, children }: { header?: ReactNode; children: ReactNode }
 
 export function Layout({ person, become }: { person: Person; become: Become }) {
   const leaving = useSignOut(become);
+  const accountAction = useAccountAction();
   return (
     <Frame
       header={
@@ -98,7 +99,7 @@ export function Layout({ person, become }: { person: Person; become: Become }) {
           <Route path="/history" element={<HistoryPage person={person} />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/password" element={<PasswordPage person={person} become={become} />} />
-          <Route path="/accounts" element={<AccountsPage person={person} />} />
+          <Route path="/accounts" element={<AccountsPage person={person} request={accountAction} />} />
         </Routes>
       </main>
       <Footer />
