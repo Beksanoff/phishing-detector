@@ -6,7 +6,9 @@ How to reproduce it: README, section "Evaluation".
 
 ## Summary: two test runs
 
-The test split (30 % of every corpus, chosen by each message's SHA-256) was run twice, each time once, after tuning on dev.
+For the rules, the test split (30 % of every corpus, chosen by each message's SHA-256) was run twice, each time once, after
+tuning on dev. Later a draft and the first of [the experiments with models](ml_experiments.md) read the same mails, with the
+rules beside the models; no rule was changed because of them.
 
 | Signals counted | Flagged at | Test run 1 (k = 10) | Test run 2 (9 new signals, k = 6) |
 |---|---|---|---|
@@ -113,7 +115,7 @@ Two changes close ways an attacker could switch signals off; both were measured 
 Shift on dev: at most **0.4 points** (precision at ≥ 25 without era signals, 0.909 → 0.905); recall at ≥ 25 unchanged
 (0.560 / 0.763), at ≥ 50 down 0.1 point (0.169 → 0.168, 0.368 → 0.367); ham-2002 flagged at ≥ 25 1.8 % → 1.9 %,
 ham-2024 1.3 % (25 → 26 of 1975). The tuning rule still picks k = 6 with the same weights. As the shift is under
-0.5 points, the test split was not run a third time; the test numbers above are from test run 2, before these changes.
+0.5 points, there was no third test run for the rules; the test numbers above are from test run 2, before these changes.
 
 ## Caveats
 

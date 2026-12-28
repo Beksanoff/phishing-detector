@@ -213,7 +213,7 @@ the reasons, the order of work, the estimated cost, and what is left out or unce
 | `compose.test.yml`, `tests.Dockerfile` | The test stacks (project `phishdet-test`) and the Python test runner image, driven by `scripts/contract.sh`. |
 | `scripts/` | `contract.sh` (the test runs in compose), `ci_local.sh` (the CI jobs as local commands), `ci_image_check.sh` (the image check), `check_repo.py` (the repository rules), `check_release_age.py` and `lock_requirements.py` (the 7-day rule and the Python locks), `tf_check.sh` (the checks of `infra/`), `smoke_test.py`, `load_test.py`, `fetch_datasets.py` and `evaluate.py` (evaluation). |
 | `infra/` | The target AWS design, as code only: checked with scanners and mocks, never applied. |
-| `docs/` | `aws_target.md` (the design in `infra/`), `evaluation.md`, and `screenshots/` of the submitted version's deployment. |
+| `docs/` | `aws_target.md` (the design in `infra/`), `evaluation.md`, `ml_experiments.md` (the models that were tried next to the rules), and `screenshots/` of the submitted version's deployment. |
 | `.github/workflows/ci.yml` | CI. |
 
 ## Run locally
@@ -842,10 +842,15 @@ only in part. All this was the same in the submitted version.
   removed from the archive); the script then prints the mismatch and both message counts and keeps going, and the
   numbers may differ slightly from the ones below.
   Only aggregate results are published ([docs/evaluation.md](docs/evaluation.md)).
+- The models and the other mails of the machine-learning experiments are listed with their licences in
+  [docs/ml_experiments.md](docs/ml_experiments.md).
 
 ## Evaluation
 
 The detector was measured on the public corpora above; full results and method in [docs/evaluation.md](docs/evaluation.md).
+Which machine-learning models were tried next to the rules, and why none of them is in the application:
+[docs/ml_experiments.md](docs/ml_experiments.md).
+
 On the held-out test split (379 phishing, 1250 ham-2002, 868 ham-2024), without the signals that only tell the corpora's
 eras apart (second test run, after a recall iteration on dev; the first run is in the evaluation document too):
 
@@ -861,7 +866,9 @@ When it says phishing it is nearly always right; "suspicious" catches more than 
 **Working threshold: ≥ 25.** "Suspicious" means "don't trust this mail before checking it another way"; ≥ 50 ("phishing")
 is the high-confidence verdict. **Overfitting check:** one tuning parameter, picked on dev only, and dev and test agree
 (at ≥ 25 without era signals, recall 0.560 on dev and 0.559 on test; ham-2002 false positives 1.8 % and 1.5 %).
-Two anti-evasion changes made after test run 2 moved the dev metrics by at most 0.4 points, so the test split was not run again.
+Two anti-evasion changes made after test run 2 moved the dev metrics by at most 0.4 points, so there was no third test
+run for the rules. Later a draft and the first of [the experiments with models](docs/ml_experiments.md) read the same mails,
+with the rules beside the models; no rule was changed because of them.
 The later fixes for damaged and crafted mail were not measured on the corpora. On 6,000 generated ordinary mails and the
 samples they changed no finding.
 The tuning ham is from 2002 and the phishing from 2023-2025, so signals that depend on the era (all `auth.*`, punycode,
@@ -991,6 +998,7 @@ In the Flyway migrations V1-V4, `webapp/...` names the submitted version's files
   - domain age from [RDAP](https://about.rdap.org/): phishing domains are often days old;
   - resolve Mimecast-protected links (opaque token, needs Mimecast's API) to check their real target;
   - machine learning on modern labelled data (phishing and legitimate mail of the same era, with headers),
-    starting with logistic regression over these same rules so each rule keeps one readable weight.
+    starting with logistic regression over these same rules so each rule keeps one readable weight. What was tried so
+    far: [docs/ml_experiments.md](docs/ml_experiments.md).
 - AWS: `infra/` is the target design; [docs/aws_target.md](docs/aws_target.md) has the order of work and what is
   still uncertain.
