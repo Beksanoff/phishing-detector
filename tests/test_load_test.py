@@ -26,9 +26,10 @@ def server():
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        still, started = (0.0, 0.0), None
+        still, started, arrived = (0.0, 0.0), None, []
 
         def do_GET(self):
+            self.arrived.append(self.path)
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             Handler.started = Handler.started or time.monotonic()
             passed = time.monotonic() - Handler.started
@@ -78,11 +79,12 @@ def test_without_a_free_thread_the_step_fails_and_the_generator_is_still_on_time
     monkeypatch.setattr(load_test, "GIVE_UP", 1)
     monkeypatch.setattr(load_test, "THREADS", 10)  # all of them wait: 10 answers a second at most, and 40 are planned
     server.handler.still = (0.0, 60.0)
-    begin = time.monotonic()
     result = load_test.step(server.url, PEOPLE, 40, 3, 0, "1", load_test.RENEW)
     assert not result["passed"] and result["failed"] == 1 and result["scans_in_1s"] == 0
-    assert result["sent_in_50ms"] > 0.8  # not on_time's 0.99: CI's machine may be busy
-    assert time.monotonic() - begin < 10  # what nobody waits for any more isn't sent
+    # A generator that takes the wait for a free thread for its own delay is in time for its first 10 of 113 actions: 0.09.
+    # This one got 0.42 at worst, with an eighth of a processor: while the machine stands still, nothing is handed out.
+    assert result["sent_in_50ms"] > 0.25
+    assert len(server.handler.arrived) < 75  # 40; what nobody waits for any more isn't sent, else it would be all 113
 
 
 def test_a_quick_server_passes_also_on_a_machine_that_has_just_started(server, monkeypatch):
