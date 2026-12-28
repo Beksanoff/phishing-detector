@@ -541,6 +541,71 @@ describe("the accounts page", () => {
     expect(said()).toBe("");
   });
 
+  async function startAccountRequest(button: string) {
+    let finish!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    press(button);
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    return (reply = Response.json({ temporary_password: "once-only" })) =>
+      act(() => Promise.resolve().then(() => finish(reply)));
+  }
+
+  it.each(["before leaving", "while away"])("shows a reset error received %s only once", async (when) => {
+    await openAccounts({ "POST /api/users/2/password": [error(503, UNAVAILABLE)] });
+    const reset = "Reset the password of ben@acme";
+    if (when === "before leaving") {
+      press(reset);
+    } else {
+      const finish = await startAccountRequest(reset);
+      await finish(Response.json({ error: UNAVAILABLE }, { status: 503 }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    }
+    expect((await screen.findByRole("alert")).textContent).toBe(UNAVAILABLE);
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    await screen.findByLabelText("Login");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps Add disabled across navigation and shows the new password on completion", async () => {
+    await openAccounts({});
+    type("Login", "cy");
+    const finish = await startAccountRequest("Add");
+    fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Add" })).disabled).toBe(true);
+    await finish();
+    await screen.findByText("once-only");
+    expect(said()).toContain("Temporary password of cy@acme");
+  });
+
+  it("shows a reset that finished away from Accounts only on the first return", async () => {
+    await openAccounts({});
+    const finish = await startAccountRequest("Reset the password of ben@acme");
+    await finish();
+    expect(screen.queryByText("once-only")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    await screen.findByText("once-only");
+    expect(said()).toContain("Temporary password of ben@acme");
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    await screen.findByLabelText("Login");
+    expect(screen.queryByText("once-only")).toBeNull();
+  });
+
+  it("does not give a late password to the next signed-in admin", async () => {
+    await openAccounts({ "DELETE /api/session": [[200, {}]], "POST /api/session": [person("anna", "admin")] });
+    type("Login", "cy");
+    const finish = await startAccountRequest("Add");
+    press("Sign out");
+    await signInAs("anna@acme");
+    fireEvent.click(await screen.findByRole("link", { name: "Accounts" }));
+    await screen.findByLabelText("Login");
+    await finish();
+    expect(screen.queryByText("once-only")).toBeNull();
+  });
+
   it("locks the login and role while a new account is being created", async () => {
     await openAccounts({ "POST /api/users": [SILENCE] });
     type("Login", "cy");
