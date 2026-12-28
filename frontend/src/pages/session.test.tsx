@@ -547,8 +547,27 @@ describe("the accounts page", () => {
     press(button);
     await waitFor(() => expect(finish).toBeDefined());
     fireEvent.click(screen.getByRole("link", { name: "Scan" }));
-    return () => act(() => Promise.resolve().then(() => finish(Response.json({ temporary_password: "once-only" }))));
+    return (reply = Response.json({ temporary_password: "once-only" })) =>
+      act(() => Promise.resolve().then(() => finish(reply)));
   }
+
+  it.each(["before leaving", "while away"])("shows a reset error received %s only once", async (when) => {
+    await openAccounts({ "POST /api/users/2/password": [error(503, UNAVAILABLE)] });
+    const reset = "Reset the password of ben@acme";
+    if (when === "before leaving") {
+      press(reset);
+    } else {
+      const finish = await startAccountRequest(reset);
+      await finish(Response.json({ error: UNAVAILABLE }, { status: 503 }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    }
+    expect((await screen.findByRole("alert")).textContent).toBe(UNAVAILABLE);
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    await screen.findByLabelText("Login");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 
   it("keeps Add disabled across navigation and shows the new password on completion", async () => {
     await openAccounts({});

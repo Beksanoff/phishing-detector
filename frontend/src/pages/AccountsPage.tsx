@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useState, type FormEvent } from "react";
+import { useEffectEvent, useLayoutEffect, useState, type FormEvent } from "react";
 import { useMatch } from "react-router";
 
 import { addUser, changeUser, resetPassword, users } from "../api/client";
@@ -23,15 +23,6 @@ export function useAccountAction() {
   const onAccounts = useMatch("/accounts") !== null;
   const [issued, setIssued] = useState<Issued | null>(null);
   const [said, setSaid] = useState("");
-  // Forget a displayed answer on departure. A reply that comes later waits for the first return.
-  useLayoutEffect(() => {
-    if (onAccounts) {
-      return () => {
-        setIssued(null);
-        setSaid("");
-      };
-    }
-  }, [onAccounts]);
   const action = useMutation({
     mutationFn: async (run: () => Promise<Issued | string>) => {
       const result = await run();
@@ -45,8 +36,20 @@ export function useAccountAction() {
     onMutate: () => setSaid(""),
     // A failed request may still have changed the list.
     onSettled: () => client.invalidateQueries({ queryKey: ["users"] }),
-    gcTime: 0,
   });
+  // Forget a displayed answer on departure. A reply that comes later waits for the first return.
+  const forgetAnswer = useEffectEvent(() => {
+    setIssued(null);
+    setSaid("");
+    if (action.isError) {
+      action.reset(); // resetting a pending request would unlock the buttons
+    }
+  });
+  useLayoutEffect(() => {
+    if (onAccounts) {
+      return () => forgetAnswer();
+    }
+  }, [onAccounts]);
   return { action, issued, setIssued, said };
 }
 
