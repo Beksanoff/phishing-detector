@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# The load test: a stack with limits, a watchdog, and steps at fixed rates. docs/load_test.md has the rule.
+# The load test: a stack with limits, a watchdog, and steps at fixed rates. `run` alone doesn't follow the rule in
+# docs/load_test.md: its warm-up is shorter and at the size under test, and no step is repeated.
 #
 #   scripts/load.sh run DIR PROCESSORS RATE...    waits until the machine has been quiet for 10 minutes, builds the images, starts
 #                                                 the stack, warms up a new API container with 0.5 or 1.0 processors, then does
 #                                                 a step of 150 s at each rate (actions a second). WARM: the warm-up's actions.
 #
-# Only for Linux with cgroup v2 and at least 8 processors. Others may work there too: when less than 15 % of the machine is
-# idle over a minute, or less than 3 GB of its memory is available, the stack stops at once. DIR gets steps.jsonl (a line for
-# each step), the API's log, and watch.log (a look every 10 s). Exit: 0 the steps are done, whatever they showed; 2 wrong
-# call, or another load test is running; 3 it didn't get quiet; 6 stopped for the sake of others; 7 something broke.
+# Only for Linux with cgroup v2 and at least 8 processors, or 4 with CORES=2-3 MIN_IDLE=0, as for the published results.
+# Others may work there too: when less than 15 % of the machine is idle over a minute, or less than 3 GB of its memory is
+# available, the stack stops at once. DIR gets steps.jsonl (a line for each step), the API's log, and watch.log (a look every
+# 10 s). Exit: 0 the steps are done, whatever they showed; 2 wrong call, or another load test is running; 3 it didn't get
+# quiet; 6 stopped for the sake of others; 7 something broke.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

@@ -512,7 +512,7 @@ python -m pytest -q          # in the environment above: tests/ only (pytest.ini
   `contract_tests/oracle.py`, which runs the same steps through the detector library with a history in memory.
 - **The load test** (`scripts/load.sh`, on Linux only): ordinary people at fixed rates against one copy of the API with half
   a processor or a whole one. On a machine of GitHub Actions, once warm, the first carried 110 actions a second and the
-  second at least 164. [docs/load_test.md](docs/load_test.md) has the rule, fixed beforehand, and all the results.
+  second at least 164. [docs/load_test.md](docs/load_test.md) has the rule, fixed beforehand, and the results.
 - **The CI jobs locally**: `bash scripts/ci_local.sh`. It needs Docker with buildx, Python 3.13 (as `python`, or set
   `PYTHON`), gitleaks v8.30.1 on `PATH`, `sha256sum` and `curl`; for `infra/` also terraform 1.17, tflint 0.65,
   checkov 3.4.0 and the AWS provider in the folder that `TF_PLUGIN_DIR` names (only CI downloads it).

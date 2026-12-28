@@ -271,9 +271,9 @@ Not in it: the domain, traffic to visitors, log files in S3, the dashboard. The 
 - More detectors than api tasks don't help yet. Java takes one address from the DNS answer and keeps it for 30 s, so
   each api task sends all its scans to one detector at a time, and two tasks may pick the same one. The average
   processor use, by which the detectors scale, hides a full one. A detector that ends without a warning makes the scans
-  of its api tasks fail until the 30 s are over. Read in the code and tried locally, not on AWS. Before a first launch
-  the requests have to be spread, and only then the api's scaling target changes: by the load test it adds tasks about 9
-  times too early.
+  of its api tasks fail until the 30 s are over, on AWS perhaps longer: the DNS answer itself is kept there for 10 s.
+  Read in the code and tried locally, not on AWS. Before a first launch the requests have to be spread, and only then the
+  api's scaling target changes: by the load test it adds tasks about 9 times too early.
 
 ## Risks that stay
 

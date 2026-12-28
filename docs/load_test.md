@@ -86,10 +86,10 @@ TLS here, which saves it work, so the number of people is rather too high as wel
 
 The rule above is the one for the first machine: 8 processors, shared with others, at night. The test then moved to a runner
 of GitHub Actions with 4 processors and 16 GB. The points below were written down on 2026-12-28 beside the scripts of the
-series, before the first run there and before two short trials of these scripts, whose numbers aren't used. They were moved to
-this file after the runs, with their reasons and without a change of any limit. (The trials named above had run on such
-runners too.) The rates, the mails, the profile, "passed", the warm-up, the pairs with their order and the maximum stayed as
-they are above.
+series (`.github/load-series/rule.md` at the tag `load-test-2026-12-28`), before the first run there and before two short
+trials of these scripts, whose numbers aren't used. They were moved to this file after the runs without a change of any
+limit; some of the reasons were added then. (The trials named above had run on such runners too.) The rates, the mails, the
+profile, "passed", the warm-up, the pairs with their order and the maximum stayed as they are above.
 
 **Why another machine.** On the first one no run ever began: on 28 December the rehearsal at 4 actions a second wasn't valid
 twice. The generator handed out 96.0 and 97.2 % of the actions in time, not 99, while the machine was about 91 % idle. (The
@@ -104,9 +104,9 @@ this machine takes processors away, for up to 78 ms at a time, and doesn't repor
   maximum is "at least" the last rate that passed. Why: the containers' limits add up to 6 processors and the runner has 4,
   so the machine itself can be the limit. The watchdog doesn't stop the stack for it, because nobody else works there.
 - **One job on one machine instead of nights.** The probe, the rehearsal, the pilots, the six runs, the void ones once more,
-  half an hour, the probe. Why: runners differ, by 1.4 times for the same piece of Python, so both halves of a pair must
-  share one. For the same reason the number of people is given for each model of processor and never averaged over two of
-  them.
+  half an hour, the probe. Why: runners differ, in a trial by 1.4 times for the same piece of Python, so both halves of a
+  pair must share one. For the same reason the number of people is given for each model of processor and never averaged over
+  two of them.
 - **Limits of time,** because a job may last 6 hours: no pair begins after its minute 210, no other run after 250, the half
   hour not after 285, and all ends at 330. A run that was cut off has no result. What is left over goes into a second job,
   whole pairs only, with its own probe, rehearsal and pilots. There is no third one.
@@ -127,11 +127,13 @@ minutes" and "after 7 to 8". Its record says about 5 and within 7. The warm-up o
 three, and 126.0 in none. One with a whole processor carried at least 164.2; then the machine was full. The numbers belong
 to this machine; on AWS they will be others.
 
-**Where.** One job (run 52264536048 of GitHub Actions, 28 December 2026) on an AMD EPYC 7763 with 4 threads on 2 cores and
-16 GB. The images are those of commit 7c6cb15. Both probes found no pause over 5 ms. When the other thread of a core is
-busy, the API is slower; a vCPU of Fargate is probably a thread as well. AWS doesn't say so directly; about the machines of
-EC2 [it does](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-optimize-cpu.html). No run was void or cut off,
-so there was no second job.
+**Where.** One job (run 52264536048 of GitHub Actions, 28 December 2026; its files stay there until 27 January 2027) on an
+AMD EPYC 7763 with 4 threads on 2 cores and 16 GB. The images are those of commit 7c6cb15. Both probes found no pause over 5
+ms. It was the slowest of the four models of GitHub's runners that we probed: the same piece of Python took 1.4 to 1.5 ms
+here and 0.6 to 1.0 on the others. Two busy threads of one core usually slow each other down (not measured here); a vCPU of
+Fargate is probably a thread as well. AWS doesn't say so directly; about many machines of EC2
+[it does](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-optimize-cpu.html). No run was void or cut off, so
+there was no second job.
 
 | Run | Processors | Passed | Then | Scans within 1 s | 95 % of the scans within | The API used | The detector used | Machine idle |
 |---|---|---|---|---|---|---|---|---|
@@ -142,8 +144,9 @@ so there was no second job.
 | 3 | ½ | 110.3 | 126.0: no | 95.97 % | 0.81 s | 0.470 | 0.956 | 48 % |
 | 3 | 1 | at least 164.2 | 187.5: machine full | 99.87 % | 0.46 s | 0.708 | 1.518 | 20 % |
 
-The times are those of all scans together, at the last rate that passed. Each "no" is two tries with the same moments and
-mails.
+Rates are in actions a second, use is in processors. The times are those of all scans together, at the last rate that passed.
+No action failed in these steps, except 23 of 19,749 in run 3 with a whole processor (503, sign-in is busy). Each "no" is two
+tries with the same moments and mails.
 
 **How many people.** 110.3 actions a second are about 36,000 people at work in the same hour, if each does the 11 actions
 that this test assumes. The assumption is not a measurement, and the number is for one copy: how several share the work
@@ -155,9 +158,10 @@ other two, we don't know.
 and only 5 rows or more would have been an answer. The pairs were run because the pilot of the half size had stopped at
 74.1, 6 rows below the other one; in the runs, after a longer warm-up, the half size came much further than that.
 
-**The size in `infra/` stays** at half a processor and 2 GB. That was settled before the test: small copies, as long as five
-of them are enough, because three always run, and bigger ones would cost more also when nobody needs the room. The highest
-memory of a half copy in the whole job was 1,304 MB.
+**The size in `infra/` stays** at half a processor and 2 GB. That was settled before the test, though the rule above doesn't
+say so: small copies, as long as five of them are enough. Three always run, and by the prices in
+[aws_target.md](aws_target.md) a copy with a whole processor costs 1.7 times as much, so three of those cost about as much as
+five small ones. The highest memory of a half copy in the whole job was 1,304 MB.
 
 **When to add copies.** Half an hour at 66.18 actions a second, 60 % of the maximum, passed: 100.0 % of 87,003 scans within
 1 s, 95 % within 0.048 s, no failed action, 1,253 MB at most. The API used 59.6 % of its processor. So 60 % is a load that
@@ -166,23 +170,40 @@ works, not proof that it is the best one. The target in `infra/service/scaling.t
 because the scans have to be spread over the detectors first ([aws_target.md](aws_target.md), "What may not work on a real
 account").
 
-**The detector** needs 1.7 to 2.1 times as much processor time as the API with half a processor, more at high rates. Here it
-was one container with 2.75 processors; copies with half a one, as in `infra/`, weren't tested.
+**The detector** needed 1.7 to 2.1 times as much processor time as the API with half a processor in the runs, between 56.8
+and 110.3 actions a second, and at low rates about as much or less. Here it was one container with 2.75 processors; copies
+with half a one, as in `infra/`, weren't tested.
 
 **What 1,000 checks cost,** with the looks at the history and the pages that come with them, in the half hour: 6.2 s of
 processor time in the API, 11.2 in the detector, 1.0 in the database and 0.2 in the cache. The stand-in for Cognito isn't
 counted. This is no price: on AWS idle copies are paid too.
 
-**New copies.** Each warm-up of 10 minutes took 43 to 68 s more processor time than a warm copy needs for the same load
-(calculated from the runs' steps at the same rates). How a cold copy with half a processor does under load wasn't measured
-in this job.
+**New copies.** Each warm-up of 10 minutes took at least 43 to 68 s more processor time than a warm copy needs at the same
+rate (calculated from the runs' steps). At 126.0 even a new copy with a whole processor left 2.5 to 3.7 % of the actions
+without an answer for 10 s; at 56.8 and 66.18 none failed. For a colder copy with half a processor there is only its pilot,
+which stopped at 74.1.
 
 **Alarms.** In the half hour none of those that this test can see would have rung: there was no error, and memory stayed at
 61 %, where the alarm needs 85. But no alarm watches how long an answer takes. In the six failed steps of the half size at
-126.0 one scan in 20 took longer than 1.2 s at best and 10 s at worst, and only 11 of 91,288 actions got a 5xx.
+126.0 the slowest 5 % of the scans took more than 1.2 s in the best step and more than 9.9 s in the worst. Of 91,288 actions
+589 had no answer within 10 s, but only 11 got a 5xx.
 
 **A fault in the rule itself,** for whoever runs this again: the check for a cold API (15 % more processor time for an
 action) can miss one. About 0.05 processors run at any rate, so an action costs more at a low rate than at a high one, and
 after a failed first rate the run goes down. In the pilot of the half size, whose code was probably not warm yet, an action
 took 4.7 ms at 96.6, where it failed, and 5.1 at 74.1. The check wasn't needed here, because every first rate passed. Before
 another series it needs a warm copy at the same rate to compare with.
+
+## Repeating the series
+
+Its scripts are not on `main`. The tag `load-test-2026-12-28` has them on top of commit 7c6cb15, which is what they measure;
+the fault above is still in them. Fork this repository with `main` only and enable workflows on the fork's "Actions" tab: a
+push before that starts nothing. Then, in a clone of this repository (a token needs the scope `workflow`):
+
+```bash
+git switch -c load-series-1 load-test-2026-12-28
+git push https://github.com/YOUR-NAME/phishing-detector load-series-1
+```
+
+The branch's name starts the job. It took 4.5 hours here, and its page shows the results. If "Probe at the start" is red,
+nothing was measured: run the job again.
