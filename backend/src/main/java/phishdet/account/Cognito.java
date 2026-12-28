@@ -47,7 +47,7 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.UsernameExi
  *
  * <p>A call needs a {@link Calls}, which one HTTP request opens and closes (try-with-resources) and which holds that
  * request's place in one of three budgets. So calls can't go past a budget, a flood of sign-ins can't keep the people
- * who are signed in from working, and at most 8 requests wait for Cognito at once.
+ * who are signed in from working, and at most 20 requests wait for Cognito at once.
  */
 public final class Cognito {
 
@@ -77,7 +77,7 @@ public final class Cognito {
         this.clientId = clientId;
         this.limit = limit;
         signIns = new Budget(2, 5, nanoTime);
-        signedIn = new Budget(4, Integer.MAX_VALUE, nanoTime);
+        signedIn = new Budget(16, Integer.MAX_VALUE, nanoTime);
         admins = new Budget(2, Integer.MAX_VALUE, nanoTime);
     }
 
@@ -86,7 +86,12 @@ public final class Cognito {
         return open(signIns, requestId);
     }
 
-    /** For a refresh, a sign-out or a change of the own password: 4 at once. */
+    /**
+     * For a refresh, a sign-out or a change of the own password: 16 at once, as many as scans and history reads work at once.
+     * Somebody who does 11 things in an hour finds the access cookie older than 5 minutes about every second time, so with
+     * few places people would be refused while the processor still has room (calculated). The price: somebody who sends
+     * stale cookies without a pause uses up more of Cognito's quota.
+     */
     public Calls forSignedIn(String requestId) {
         return open(signedIn, requestId);
     }
