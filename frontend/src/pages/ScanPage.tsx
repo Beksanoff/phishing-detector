@@ -21,7 +21,9 @@ export function useScanState() {
   const mutationKey = ["scan"];
   const mutation = useMutation({
     mutationKey,
-    gcTime: 0, // don't retain previous emails in the mutation cache after the next scan
+    // An earlier email leaves the cache a second after the next scan. Not 0: after a sign-out during a scan the library
+    // asks again after every gcTime, without a pause until the answer comes.
+    gcTime: 1000,
     mutationFn: (input: { mode: Mode; text: string; file: File | null }) => scan(input.text, input.file),
     onSuccess: async () => {
       // Invalidation alone reuses an unfinished first read, which can predate this scan.

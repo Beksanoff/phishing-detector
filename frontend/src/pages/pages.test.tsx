@@ -160,6 +160,25 @@ describe("the scan page", () => {
     expect(await screen.findByText("Result")).toBeTruthy();
   });
 
+  it.each(["History", "Dashboard"])("shows the verdict although %s never gets the history", async (page) => {
+    const calls = api();
+    let finishScan!: (response: Response) => void;
+    calls.mockImplementation((input) => urlOf(input) === "/api/version" ? Promise.resolve(json(VERSION))
+      : new Promise((resolve) => { if (urlOf(input) === "/api/scan") finishScan = resolve; }));
+    const reads = () => calls.mock.calls.filter(([input]) => urlOf(input).startsWith("/api/history")).length;
+    show("/");
+    fireEvent.change(screen.getByLabelText(/Raw email/), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Scan" }));
+    await waitFor(() => expect(finishScan).toBeDefined());
+    fireEvent.click(screen.getByRole("link", { name: page }));
+    await waitFor(() => expect(reads()).toBe(1));
+    finishScan(json(BODY_ONLY));
+    await waitFor(() => expect(reads()).toBe(2)); // read again after the scan, and silent again
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    expect(await screen.findByText("Result")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Scan" }).disabled).toBe(false);
+  });
+
   it("keeps a late response with the email that was submitted", async () => {
     api();
     show("/");

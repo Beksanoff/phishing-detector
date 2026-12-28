@@ -297,6 +297,28 @@ describe("signing out", () => {
     expect(screen.queryByText("Result")).toBeNull();
     expect(container.textContent).not.toContain("anna");
   });
+
+  it.each([["verdict", 200, fixtures["../api/fixtures/scan_plain_legit.json"]], ["401", 401, { error: "authentication required" }]])(
+    "gives the late %s of one person's scan to nobody", async (_, status, body) => {
+      server({ "GET /api/session": [person("anna")], "DELETE /api/session": [[200, {}]], "POST /api/session": [person("ben")] });
+      const { container } = open("/");
+      fireEvent.change(await screen.findByLabelText(/Raw email/), { target: { value: "a mail of anna's" } });
+      let finish!: (response: Response) => void;
+      vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+      press("Scan");
+      await waitFor(() => expect(finish).toBeDefined());
+      press("Sign out");
+      await signInAs("ben@acme");
+      await screen.findByText("ben@acme");
+      await act(async () => {
+        finish(new Response(JSON.stringify(body), { status }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(screen.getByText("ben@acme")).toBeTruthy();
+      expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("");
+      expect(screen.queryByText("Result")).toBeNull();
+      expect(container.textContent).not.toContain("anna");
+    });
 });
 
 describe("a session that has ended", () => {
