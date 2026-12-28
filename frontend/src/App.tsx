@@ -10,7 +10,7 @@ import { AccountsPage, useAccountAction } from "./pages/AccountsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { PasswordPage } from "./pages/PasswordPage";
-import { ScanPage } from "./pages/ScanPage";
+import { ScanPage, useScanState } from "./pages/ScanPage";
 import { SignInPage } from "./pages/SignInPage";
 
 const SIGNED_OUT = "You were signed out. Sign in again.";
@@ -70,6 +70,7 @@ function Frame({ header, children }: { header?: ReactNode; children: ReactNode }
 export function Layout({ person, become }: { person: Person; become: Become }) {
   const leaving = useSignOut(become);
   const accountAction = useAccountAction();
+  const scanState = useScanState();
   return (
     <Frame
       header={
@@ -95,7 +96,7 @@ export function Layout({ person, become }: { person: Person; become: Become }) {
       ) : null}
       <main>
         <Routes>
-          <Route path="/" element={<ScanPage />} />
+          <Route path="/" element={<ScanPage state={scanState} />} />
           <Route path="/history" element={<HistoryPage person={person} />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/password" element={<PasswordPage person={person} become={become} />} />

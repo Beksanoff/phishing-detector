@@ -12,28 +12,42 @@ type Mode = "paste" | "upload";
 // A file this close to the 1 MiB request limit may be refused: the form's framing adds a few hundred bytes.
 const FILE_WARNING_BYTES = MAX_FILE_BYTES - 1024;
 
-export function ScanPage() {
+/** Layout keeps the drafts and the last scan across routes, only for this signed-in visit. */
+export function useScanState() {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<Mode>("paste");
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [pickerKey, setPickerKey] = useState(0); // a new picker after "Clear file", so the same file can be chosen again
+  const mutationKey = ["scan"];
   const mutation = useMutation({
+    mutationKey,
+    gcTime: 0, // don't retain previous emails in the mutation cache after the next scan
     mutationFn: (input: { mode: Mode; text: string; file: File | null }) => scan(input.text, input.file),
     onSuccess: async () => {
       // Invalidation alone reuses an unfinished first read, which can predate this scan.
       const history = { queryKey: ["history"] };
       await queryClient.cancelQueries(history);
-      await queryClient.invalidateQueries(history);
+      // A slow history read must not hold up a verdict that has already arrived.
+      void queryClient.invalidateQueries(history);
     },
   });
 
-  const textBytes = sentTextBytes(text);
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    // A second click can arrive before React disables the button.
+    if (queryClient.isMutating({ mutationKey })) {
+      return;
+    }
     // Only the open tab's input: a hidden file or hidden text is never scanned in place of what the user sees.
     mutation.mutate(mode === "paste" ? { mode, text, file: null } : { mode, text: "", file });
   };
+  return { mode, setMode, text, setText, file, setFile, mutation, submit };
+}
+
+export function ScanPage({ state }: { state: ReturnType<typeof useScanState> }) {
+  const { mode, setMode, text, setText, file, setFile, mutation, submit } = state;
+  const [pickerKey, setPickerKey] = useState(0); // a new picker after "Clear file", so the same file can be chosen again
+  const textBytes = sentTextBytes(text);
   // The user can edit the form while the previous scan is still in flight.
   const submitted = mutation.variables;
   const current = submitted?.mode === mode && (mode === "paste" ? submitted.text === text : submitted.file === file);
