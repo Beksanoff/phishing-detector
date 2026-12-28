@@ -577,6 +577,16 @@ describe("the accounts page", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("forgets the sentence about a finished action when the admin leaves", async () => {
+    await openAccounts({ [PATCH_BEN]: [[200, {}]] });
+    press("Disable ben@acme");
+    await screen.findByText("ben@acme is disabled.");
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    fireEvent.click(screen.getByRole("link", { name: "Accounts" }));
+    await screen.findByLabelText("Login");
+    expect(said()).toBe("");
+  });
+
   it("keeps Add disabled across navigation and shows the new password on completion", async () => {
     await openAccounts({});
     type("Login", "cy");
