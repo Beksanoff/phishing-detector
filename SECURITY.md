@@ -3,7 +3,7 @@
 ## Report a security problem
 
 Please keep the details out of public issues, pull requests and CI logs.
-On this repository's page, open **Security → Advisories** and choose
+On this repository's page, open **Security and quality** and choose
 **Report a vulnerability** if the button is available.
 
 If the button is missing, open an issue with just this question and wait for
@@ -24,7 +24,8 @@ If a credential was exposed, ask its owner to revoke or rotate it promptly.
 
 ## Dependency alerts
 
-If Dependabot alerts are enabled, maintainers can review them under **Security**.
+If Dependabot alerts are enabled, maintainers can review them under
+**Security and quality**.
 Check which component uses the affected version and whether it ships with the
 application or runs only during builds or tests. If the alert needs no change,
 record the reason in the alert.
