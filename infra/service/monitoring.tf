@@ -32,7 +32,7 @@ locals {
 
   alarms = merge({
     # The errors of requests count bad minutes, not single events: a burst of a few seconds is over before anybody could look,
-    # a fault lasts. All these numbers are guesses until a load test.
+    # a fault lasts. All these numbers are guesses: the load test didn't try the alarms.
     # Five in a minute is a bad one; a single 5xx can be one broken mail. With fewer requests than that, these stay silent
     # even if all of them fail.
     alb_5xx = {

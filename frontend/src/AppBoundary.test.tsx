@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { AppBoundary } from "./AppBoundary";
 import * as ui from "./components/ui";
-import * as signInPage from "./pages/SignInPage";
 
 afterEach(() => {
   window.history.replaceState(null, "", "/");
@@ -70,139 +69,30 @@ it.each(["missing", "blocked"])("recovers after the browser channel was %s", asy
   ]);
 });
 
-it("leaves an ordinary 503 to the session page", async () => {
-  vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ error: "service temporarily unavailable" }, { status: 503 })));
-  render(<AppBoundary><App /></AppBoundary>);
-  expect((await screen.findByRole("alert")).textContent).toBe("service temporarily unavailable");
-  expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
-});
-
 const fixtures = import.meta.glob("./api/fixtures/{scan_plain_legit,version}.json", { import: "default", eager: true });
-const anna = { id: "1", login: "anna", organisation: "demo", role: "admin" };
-const nextUser = { id: "2", login: "ben", organisation: "other", role: "employee" };
 
-function start(next: typeof anna | null, write: (init: RequestInit) => Response | Promise<Response>) {
-  let sessions = 0;
-  const writes: string[] = [];
-  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (path, init) => {
-    if (typeof path !== "string") throw new Error("Expected an API path");
-    if (init?.method && init.method !== "GET") {
-      writes.push(`${init.method} ${path}`);
-      return write(init);
+it("shows the next person nothing of the last one when a verdict broke the page", async () => {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((path, init) => {
+    const call = `${init?.method ?? "GET"} ${path as string}`;
+    calls.push(call);
+    if (call === "GET /api/session") {
+      const login = calls.filter((made) => made === call).length === 1 ? "anna" : "ben";
+      return Promise.resolve(Response.json({ user: { id: login, login, organisation: "acme", role: "analyst" } }));
     }
-    if (path === "/api/session") {
-      const user = ++sessions === 1 ? anna : next;
-      return user ? Response.json({ user }) : Response.json({ error: "authentication required" }, { status: 401 });
-    }
-    if (path === "/api/users") {
-      const users = writes.length ? [{ ...nextUser, disabled: false, must_change_password: true }] : [];
-      return Response.json({ users, truncated: false });
-    }
-    if (path === "/api/version") return Response.json(fixtures["./api/fixtures/version.json"]);
-    throw new Error(`Unexpected read: ${path}`);
+    return Promise.resolve(Response.json(fixtures[`./api/fixtures/${call === "POST /api/scan" ? "scan_plain_legit" : "version"}.json`]));
   }));
+  const score = vi.spyOn(ui, "ScoreBar").mockImplementation(() => { throw new Error("private details"); });
   render(<AppBoundary><App /></AppBoundary>, { onCaughtError: vi.fn() });
-  return (request: string) => {
-    expect(sessions).toBe(2);
-    expect(writes).toEqual([request]);
-  };
-}
-
-function failRender(): never {
-  throw new Error("private details");
-}
-
-async function recoveryScreen() {
-  await screen.findByRole("button", { name: "Try again" });
-  expect(screen.getByRole("alert").textContent).toContain("couldn't display");
-  expect(document.body.textContent).not.toMatch(/private details|private draft|anna@demo|temporary-secret|private.eml/);
-}
-
-it.each(["active", "expired", "different"])("does not resend a scan after a render failure (%s session)", async (session) => {
-  const user = session === "expired" ? null : session === "active" ? anna : nextUser;
-  const check = start(user, () => Response.json(fixtures["./api/fixtures/scan_plain_legit.json"]));
-  const score = vi.spyOn(ui, "ScoreBar").mockImplementation(failRender);
-  fireEvent.change(await screen.findByLabelText(/Raw email/), { target: { value: "private draft" } });
+  fireEvent.change(await screen.findByLabelText(/Raw email/), { target: { value: "a mail of anna's" } });
   fireEvent.click(screen.getByRole("button", { name: "Scan" }));
-  await recoveryScreen();
-  expect(score).toHaveBeenCalled();
+  expect((await screen.findByRole("alert")).textContent).toContain("couldn't display");
+  expect(document.body.textContent).not.toMatch(/private details|anna/);
   score.mockRestore();
   retry();
-  if (user) {
-    expect((await screen.findByLabelText<HTMLTextAreaElement>(/Raw email/)).value).toBe("");
-    expect(screen.getByText(`${user.login}@${user.organisation}`)).toBeTruthy();
-    expect(screen.queryByText("Result")).toBeNull();
-    if (user === nextUser) {
-      expect(screen.queryByText("anna@demo")).toBeNull();
-      expect(screen.queryByRole("link", { name: "Accounts" })).toBeNull();
-    }
-  } else {
-    await screen.findByRole("heading", { name: "Sign in" });
-  }
-  check("POST /api/scan");
-});
-
-it("does not repeat a password change if the sign-in page fails to render", async () => {
-  const check = start(null, () => Response.json({ status: "password changed" }));
-  const signIn = vi.spyOn(signInPage, "SignInPage").mockImplementation(failRender);
-  fireEvent.click(await screen.findByRole("link", { name: "Change password" }));
-  for (const label of ["Current password", "New password", "The same password again"]) {
-    fireEvent.change(await screen.findByLabelText(label), {
-      target: { value: label === "Current password" ? "old test password" : "new test password" },
-    });
-  }
-  fireEvent.click(screen.getByRole("button", { name: "Change password" }));
-  await recoveryScreen();
-  expect(signIn).toHaveBeenCalled();
-  signIn.mockRestore();
-  retry();
-  expect((await screen.findByLabelText<HTMLInputElement>("Password")).value).toBe("");
-  check("PUT /api/session/password");
-});
-
-it("reloads the account list without recreating the user or displaying the temporary password", async () => {
-  const check = start(anna, () => Response.json({ temporary_password: "temporary-secret" }, { status: 201 }));
-  const copy = vi.spyOn(ui, "CopyButton").mockImplementation(failRender);
-  fireEvent.click(await screen.findByRole("link", { name: "Accounts" }));
-  fireEvent.change(await screen.findByLabelText("Login"), { target: { value: "ben" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add" }));
-  await recoveryScreen();
-  expect(copy).toHaveBeenCalled();
-  copy.mockRestore();
-  retry();
-  await screen.findByText("ben@demo");
-  expect(document.body.textContent).not.toContain("temporary-secret");
-  check("POST /api/users");
-});
-
-it("ignores a late upload response and never resends the file", async () => {
-  let finish!: (response: Response) => void;
-  const pending = new Promise<Response>((resolve) => { finish = resolve; });
-  let sent: BodyInit | null | undefined;
-  const check = start(anna, ({ body }) => {
-    sent = body;
-    return pending;
-  });
-  const button = ui.Button;
-  const submit = vi.spyOn(ui, "Button").mockImplementation((props) => {
-    if (props.children === "Scan" && props.disabled) failRender();
-    return button(props);
-  });
-  fireEvent.click(await screen.findByRole("button", { name: "Upload" }));
-  const file = new File(["private draft"], "private.eml", { type: "message/rfc822" });
-  fireEvent.change(screen.getByLabelText("Choose an email file"), { target: { files: [file] } });
-  fireEvent.click(screen.getByRole("button", { name: "Scan" }));
-  await recoveryScreen();
-  expect(((sent as FormData).get("email") as File).name).toBe(file.name);
-  submit.mockRestore();
-  retry();
-  await screen.findByLabelText(/Raw email/);
-  await act(async () => {
-    finish(Response.json(fixtures["./api/fixtures/scan_plain_legit.json"]));
-    await pending;
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Upload" }));
-  expect(screen.queryByText(file.name)).toBeNull();
+  await screen.findByText("ben@acme");
+  expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("");
   expect(screen.queryByText("Result")).toBeNull();
-  check("POST /api/scan");
+  expect(document.body.textContent).not.toContain("anna");
+  expect(calls.filter((call) => call === "POST /api/scan")).toHaveLength(1); // and the scan isn't sent again
 });

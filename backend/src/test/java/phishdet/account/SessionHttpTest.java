@@ -800,7 +800,7 @@ class SessionHttpTest {
     }
 
     @Test
-    void aSignOutWhileFourRefreshesHangSaysThatTheSessionLivesOn() throws Exception {
+    void aSignOutWhileSixteenRefreshesHangSaysThatTheSessionLivesOn() throws Exception {
         var release = new CountDownLatch(1);
         cognito.on("AdminInitiateAuth", request -> {
             await(release);
@@ -809,8 +809,9 @@ class SessionHttpTest {
         try (var threads = Executors.newCachedThreadPool()) {
             try {
                 var stale = FakeSignIn.cookie(staleToken(), "refresh");
-                holdTwo(threads, () -> get("/api/version", stale));
-                holdTwo(threads, () -> get("/api/version", stale));
+                for (int i = 0; i < 16; i += 2) {
+                    holdTwo(threads, () -> get("/api/version", stale));
+                }
                 assertNotEnded(signOut(FakeSignIn.cookieOf("ben@acme", Role.EMPLOYEE)));
             } finally {
                 release.countDown();
@@ -819,7 +820,7 @@ class SessionHttpTest {
     }
 
     @Test
-    void eightRequestsWithOneStaleTokenMakeAtMostFourRefreshes() throws Exception {
+    void twentyRequestsWithOneStaleTokenMakeAtMostSixteenRefreshes() throws Exception {
         var release = new CountDownLatch(1);
         cognito.on("AdminInitiateAuth", request -> {
             await(release);
@@ -829,17 +830,17 @@ class SessionHttpTest {
         try (var threads = Executors.newCachedThreadPool()) {
             try {
                 var answers = new ArrayList<Future<Response>>();
-                for (int i = 0; i < 8; i++) {
+                for (int i = 0; i < 20; i++) {
                     answers.add(threads.submit(() -> get("/api/version", cookie)));
                 }
-                while (answers.stream().filter(Future::isDone).count() < 4) {
+                while (answers.stream().filter(Future::isDone).count() < 4 || cognito.calls.size() < 16) {
                     Thread.sleep(10);
                 }
                 for (var answer : answers.stream().filter(Future::isDone).toList()) {
                     assertError(answer.get(), 503, BUSY);
                     assertThat(answer.get().header("Retry-After")).isEqualTo("2");
                 }
-                assertThat(cognito.calls).hasSize(4);
+                assertThat(cognito.calls).hasSize(16);
                 release.countDown();
                 for (var answer : answers) {
                     assertThat(answer.get().status()).isIn(401, 503);
