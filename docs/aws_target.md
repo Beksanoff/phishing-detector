@@ -346,5 +346,5 @@ and the code of a revoke with tracking off, on a pool made only for that.
 ## How it is checked
 
 `scripts/tf_check.sh` runs format, validate, tflint, checkov and `terraform test` with mocked providers, without credentials
-and without a way to AWS; CI runs the same script. 32 comments in the code switch a checkov check off, each with its reason:
+and without a way to AWS; CI runs the same script. 33 comments in the code switch a checkov check off, each with its reason:
 `grep -rn 'checkov:skip' infra --include='*.tf'`.

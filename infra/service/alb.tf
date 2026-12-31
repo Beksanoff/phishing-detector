@@ -3,6 +3,7 @@
 # all its mails to one detector, and the others stand idle.
 
 resource "aws_lb" "main" {
+  #checkov:skip=CKV2_AWS_20:Port 8080 is plain HTTP for the api's calls only. People come through CloudFront, which redirects them.
   name               = var.name_prefix
   internal           = true
   load_balancer_type = "application"
