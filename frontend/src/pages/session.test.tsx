@@ -256,6 +256,36 @@ describe("signing out", () => {
     expect(of("POST /api/scan")).toHaveLength(1);
   });
 
+  it("keeps the draft after a truncated scan response and lets history show the saved row without resending", async () => {
+    const { of } = server({ "GET /api/session": [person("anna")], "POST /api/scan": [[200, '{"score":']],
+      "GET /api/history": [[200, { scans: [{ ...ROW, sender_domain: "saved.example" }] }]] });
+    open();
+    fireEvent.change(await screen.findByLabelText(/Raw email/), { target: { value: "From: a@saved.example" } });
+    press("Scan");
+    await screen.findByText("The request failed.");
+    expect(screen.queryByText("Result")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await screen.findByText("saved[.]example");
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("From: a@saved.example");
+    expect(of("POST /api/scan")).toHaveLength(1);
+  });
+
+  it("keeps a received verdict when the next history request loses its connection", async () => {
+    const { of } = server({ "GET /api/session": [person("anna")], "GET /api/history": [OFFLINE],
+      "POST /api/scan": [[200, fixtures["../api/fixtures/scan_plain_legit.json"]]] });
+    open();
+    fireEvent.change(await screen.findByLabelText(/Raw email/), { target: { value: "a pasted mail" } });
+    press("Scan");
+    await screen.findByText("Result");
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("The request failed.");
+    fireEvent.click(screen.getByRole("link", { name: "Scan" }));
+    expect(screen.getByText("Result")).toBeTruthy();
+    expect(of("GET /api/history")).toHaveLength(1);
+    expect(of("POST /api/scan")).toHaveLength(1);
+  });
+
   it("is tried, and a pasted mail stays, although the browser says it is offline", async () => {
     const { of } = server({ "GET /api/session": [person("anna"), error(503, UNAVAILABLE)], "DELETE /api/session": [OFFLINE] });
     open();
@@ -270,6 +300,30 @@ describe("signing out", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(of("GET /api/session").length).toBe(1);
     expect(screen.getByLabelText<HTMLTextAreaElement>(/Raw email/).value).toBe("a pasted mail");
+  });
+
+  it("keeps the new history when the same login in another organisation gets a late reply", async () => {
+    const history = (domain: string) => ({ scans: [{ ...ROW, sender_domain: domain, scanned_by: "anna" }] });
+    server({ "GET /api/session": [person("anna", "admin")], "DELETE /api/session": [[200, {}]],
+      "POST /api/session": [[200, { user: { id: "2", login: "anna", organisation: "other", role: "employee" } }]],
+      "GET /api/history": [[200, history("other.example")]] });
+    const { container } = open();
+    await screen.findByText("anna@acme");
+    let finish!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await waitFor(() => expect(finish).toBeDefined());
+    press("Sign out");
+    await signInAs("anna@other");
+    await screen.findByText("other[.]example");
+    await act(async () => {
+      finish(Response.json(history("acme.example")));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText("anna@other")).toBeTruthy();
+    expect(screen.getByText("other[.]example")).toBeTruthy();
+    expect(container.textContent).not.toContain("acme");
+    expect(screen.queryByRole("link", { name: "Accounts" })).toBeNull();
   });
 
   it("leaves nothing of one person for the next", async () => {
