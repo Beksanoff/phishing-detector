@@ -22,15 +22,17 @@ resource "aws_security_group" "alb" {
 }
 
 locals {
-  # The whole way in: CloudFront, the load balancer, the api tasks.
-  flows_in = {
-    cloudfront_to_alb = { to = aws_security_group.alb.id, from = data.aws_security_group.cloudfront.id, port = 443 }
-    alb_to_api        = { to = local.platform.security_group_ids.api, from = aws_security_group.alb.id, port = 8000 }
+  # Everything that goes into the load balancer or out of it. CloudFront gets port 443 only, the api port 8080 only.
+  flows = {
+    cloudfront_to_alb = { from = data.aws_security_group.cloudfront.id, to = aws_security_group.alb.id, port = 443 }
+    alb_to_api        = { from = aws_security_group.alb.id, to = local.platform.security_group_ids.api, port = 8000 }
+    api_to_alb        = { from = local.platform.security_group_ids.api, to = aws_security_group.alb.id, port = 8080 }
+    alb_to_detector   = { from = aws_security_group.alb.id, to = local.platform.security_group_ids.detector, port = 8080 }
   }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "in" {
-  for_each = local.flows_in
+  for_each = local.flows
 
   security_group_id            = each.value.to
   referenced_security_group_id = each.value.from
@@ -40,11 +42,14 @@ resource "aws_vpc_security_group_ingress_rule" "in" {
   to_port                      = each.value.port
 }
 
-resource "aws_vpc_security_group_egress_rule" "alb_to_api" {
-  security_group_id            = aws_security_group.alb.id
-  referenced_security_group_id = local.flows_in.alb_to_api.to
-  description                  = "alb_to_api"
+# CloudFront's own group belongs to AWS, so its side has no rule here.
+resource "aws_vpc_security_group_egress_rule" "out" {
+  for_each = { for name, flow in local.flows : name => flow if name != "cloudfront_to_alb" }
+
+  security_group_id            = each.value.from
+  referenced_security_group_id = each.value.to
+  description                  = each.key
   ip_protocol                  = "tcp"
-  from_port                    = local.flows_in.alb_to_api.port
-  to_port                      = local.flows_in.alb_to_api.port
+  from_port                    = each.value.port
+  to_port                      = each.value.port
 }

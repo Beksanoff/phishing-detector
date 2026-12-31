@@ -165,10 +165,9 @@ five small ones. The highest memory of a half copy in the whole job was 1,304 MB
 
 **When to add copies.** Half an hour at 66.18 actions a second, 60 % of the maximum, passed: 100.0 % of 87,003 scans within
 1 s, 95 % within 0.048 s, no failed action, 1,253 MB at most. The API used 59.6 % of its processor. So 60 % is a load that
-works, not proof that it is the best one. The target in `infra/service/scaling.tf`, 600 requests a minute for one copy, is
-7.3 actions a second, 9 times below that load; the pilot used 17 to 18 % of the processor at 6.8 and 8.9. It stays for now,
-because the scans have to be spread over the detectors first ([aws_target.md](aws_target.md), "What may not work on a real
-account").
+works, not proof that it is the best one. The target in `infra/service/scaling.tf`, 600 requests a minute for one copy, was
+7.3 actions a second, 9 times below that load; the pilot used 17 to 18 % of the processor at 6.8 and 8.9. After the test the
+scans were spread over the detectors, and the target is now 60 % of the processor.
 
 **The detector** needed 1.7 to 2.1 times as much processor time as the API with half a processor in the runs, between 56.8
 and 110.3 actions a second, and at low rates about as much or less. Here it was one container with 2.75 processors; copies

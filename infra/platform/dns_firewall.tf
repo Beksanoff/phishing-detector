@@ -2,15 +2,12 @@
 # detector parses hostile emails, so the resolver answers only for the names this stack uses.
 
 locals {
-  # infra/service creates this zone in Cloud Map; the name is fixed here because the firewall has to allow it.
-  private_zone = "${var.name_prefix}.internal"
-
   # With the final dot, as AWS returns them: without it every plan would show a change.
   allowed_domains = [
     "*.${var.region}.amazonaws.com.",     # the AWS endpoints, the image registry and the layer bucket
+    "*.${var.region}.elb.amazonaws.com.", # the load balancer; AWS's guide writes elb.<region>, which line one covers
     "*.${var.region}.rds.amazonaws.com.", # the database
     "*.cache.amazonaws.com.",             # Valkey
-    "*.${local.private_zone}.",           # the detector
   ]
 }
 

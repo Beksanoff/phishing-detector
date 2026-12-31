@@ -126,7 +126,7 @@ run "the_apply_role_cannot_become_an_administrator" {
       toset(statement.Action) == toset([
         "acm:*", "application-autoscaling:*", "cloudfront:*", "cloudwatch:*", "cognito-idp:*", "ec2:*", "ecr:*", "ecs:*",
         "elasticache:*", "elasticloadbalancing:*", "kms:*", "logs:*", "rds:*", "route53:*", "route53resolver:*", "secretsmanager:*",
-        "servicediscovery:*", "sns:*", "wafv2:*",
+        "sns:*", "wafv2:*",
       ]) && statement.Condition == { StringEquals = { "aws:RequestedRegion" = ["eu-north-1", "us-east-1"] } }
       if statement.Sid == "ServicesOfPlatformAndService"
     ])

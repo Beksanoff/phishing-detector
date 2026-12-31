@@ -1,4 +1,5 @@
-# The groups of the tasks, the data stores and the endpoints. The load balancer's group lives in infra/service.
+# The groups of the tasks, the data stores and the endpoints. The load balancer's group lives in infra/service,
+# and so do the rules to and from it: the api reaches the detector only through the balancer.
 
 locals {
   security_groups = {
@@ -16,7 +17,6 @@ locals {
   # db, cache, endpoints and cognito are never in "from", so they can't open a connection anywhere. The detector, which
   # reads hostile mail, can't reach Cognito.
   flows = {
-    api_to_detector          = { from = "api", to = "detector", port = 8080 }
     api_to_db                = { from = "api", to = "db", port = 5432 }
     api_to_cache             = { from = "api", to = "cache", port = 6379 }
     api_to_endpoints         = { from = "api", to = "endpoints", port = 443 }

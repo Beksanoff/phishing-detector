@@ -1,20 +1,7 @@
 # From 3 tasks, one per zone, to 6. Created only when autoscaling_enabled is set, after the first migration.
 
 locals {
-  scaled_services = var.autoscaling_enabled ? {
-    api = {
-      metric = "ALBRequestCountPerTarget"
-      label  = "${aws_lb.main.arn_suffix}/${aws_lb_target_group.api.arn_suffix}"
-      # Requests per task and minute. Too early by the load test (docs/load_test.md), but it changes only after the scans are
-      # spread over the detectors: until then more api tasks can also mean more detectors at work (docs/aws_target.md).
-      target = 600
-    }
-    detector = {
-      metric = "ECSServiceAverageCPUUtilization"
-      label  = null
-      target = 60 # percent; the analysis is plain CPU work
-    }
-  } : {}
+  scaled_services = toset(var.autoscaling_enabled ? ["api", "detector"] : [])
 }
 
 resource "aws_appautoscaling_target" "main" {
@@ -38,12 +25,15 @@ resource "aws_appautoscaling_policy" "main" {
   resource_id        = aws_appautoscaling_target.main[each.key].resource_id
   scalable_dimension = aws_appautoscaling_target.main[each.key].scalable_dimension
 
+  # Percent of the processor, on average over the tasks. The api passed half an hour at 59.6 % (docs/load_test.md); 600
+  # requests a minute, the target before, came about 9 times too early. The detector's 60 is a guess: its work is plain
+  # CPU work. Under load a new api task needs its whole processor for the first minutes, so a rollout can add tasks that
+  # nobody needs: at most three, because the limit stays 6.
   target_tracking_scaling_policy_configuration {
-    target_value = each.value.target
+    target_value = 60
 
     predefined_metric_specification {
-      predefined_metric_type = each.value.metric
-      resource_label         = each.value.label
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
     }
   }
 }

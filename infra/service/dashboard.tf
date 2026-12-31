@@ -2,7 +2,7 @@
 
 locals {
   lb      = aws_lb.main.arn_suffix
-  tg      = aws_lb_target_group.api.arn_suffix
+  tg      = aws_lb_target_group.api.arn_suffix # the api's: the detector stands behind the same balancer
   cluster = aws_ecs_cluster.main.name
   db      = local.platform.db.identifier
 
@@ -19,12 +19,14 @@ locals {
     },
     {
       title = "Answers by status"
-      metrics = [for metric in ["HTTPCode_Target_2XX_Count", "HTTPCode_Target_4XX_Count", "HTTPCode_Target_5XX_Count", "HTTPCode_ELB_5XX_Count"] :
-      ["AWS/ApplicationELB", metric, "LoadBalancer", local.lb, { stat = "Sum" }]]
+      # The last line is for the whole balancer: AWS doesn't count it per target group, and with one it would stay empty.
+      metrics = concat([for metric in ["HTTPCode_Target_2XX_Count", "HTTPCode_Target_4XX_Count", "HTTPCode_Target_5XX_Count"] :
+        ["AWS/ApplicationELB", metric, "TargetGroup", local.tg, "LoadBalancer", local.lb, { stat = "Sum" }]],
+      [["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", local.lb, { stat = "Sum" }]])
     },
     {
       title   = "Response time of the api, seconds"
-      metrics = [for stat in ["p50", "p95", "p99"] : ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.lb, { stat = stat, label = stat }]]
+      metrics = [for stat in ["p50", "p95", "p99"] : ["AWS/ApplicationELB", "TargetResponseTime", "TargetGroup", local.tg, "LoadBalancer", local.lb, { stat = stat, label = stat }]]
     },
     {
       title = "Database"

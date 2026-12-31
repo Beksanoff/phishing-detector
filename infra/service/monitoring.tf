@@ -3,8 +3,11 @@
 locals {
   metrics_namespace = var.name_prefix
   alb_dimensions    = { LoadBalancer = aws_lb.main.arn_suffix }
-  target_dimensions = merge(local.alb_dimensions, { TargetGroup = aws_lb_target_group.api.arn_suffix })
-  db_dimensions     = { DBInstanceIdentifier = local.platform.db.identifier }
+  target_dimensions = {
+    api      = merge(local.alb_dimensions, { TargetGroup = aws_lb_target_group.api.arn_suffix })
+    detector = merge(local.alb_dimensions, { TargetGroup = aws_lb_target_group.detector.arn_suffix })
+  }
+  db_dimensions = { DBInstanceIdentifier = local.platform.db.identifier }
 
   # A failed scan is a line in the api's log, also when the cause is in the detector.
   log_metrics = {
@@ -35,17 +38,19 @@ locals {
     # a fault lasts. All these numbers are guesses: the load test didn't try the alarms.
     # Five in a minute is a bad one; a single 5xx can be one broken mail. With fewer requests than that, these stay silent
     # even if all of them fail.
+    # AWS counts these for the whole load balancer only, so the api's calls to the detector are in it.
     alb_5xx = {
-      description = "The load balancer answered 5xx itself in two of three minutes: no healthy api task, or none answered."
+      description = "The load balancer answered 5xx itself in two of three minutes, to a browser or to the api: no healthy api or detector task, or none answered."
       namespace   = "AWS/ApplicationELB", metric = "HTTPCode_ELB_5XX_Count", dimensions = local.alb_dimensions
       statistic   = "Sum", period = 60, periods = 3, bad = 2, threshold = 5
     }
     target_5xx = {
       description = "The api answered 5xx in two of three minutes."
-      namespace   = "AWS/ApplicationELB", metric = "HTTPCode_Target_5XX_Count", dimensions = local.alb_dimensions
+      namespace   = "AWS/ApplicationELB", metric = "HTTPCode_Target_5XX_Count", dimensions = local.target_dimensions.api
       statistic   = "Sum", period = 60, periods = 3, bad = 2, threshold = 5
     }
-    # Three minutes in a row: replacing the detector's tasks fails some scans for a while, a broken one keeps failing.
+    # Three minutes in a row: while new rules roll out, old and new detectors work side by side and up to a quarter of the
+    # scans fail for a while (docs/aws_target.md); a broken detector keeps failing.
     scan_errors = {
       description = "Scans fail: the detector doesn't answer, or an analysis ended in an error."
       namespace   = local.metrics_namespace, metric = "ScanErrors", dimensions = {}
@@ -122,21 +127,21 @@ locals {
     }, {
     # Only with autoscaling: before the first release there are no tasks, and these would ring at once. ECS sends
     # nothing at all for a service without tasks, so missing data counts as too few.
-    for service in keys(local.scaled_services) : "${service}_tasks" => {
+    for service in local.scaled_services : "${service}_tasks" => {
       description = "Fewer than three ${service} tasks: a zone is without one."
       namespace   = "AWS/ECS", metric = "LiveTaskCount", dimensions = { ClusterName = aws_ecs_cluster.main.name, ServiceName = service }
       statistic   = "Minimum", period = 60, periods = 3, threshold = 3
       comparison  = "LessThanThreshold", missing = "breaching"
     }
-    }, var.autoscaling_enabled ? {
-    # With one healthy task left, the next failure takes the site down.
-    api_healthy_targets = {
-      description = "Fewer than two api tasks pass the load balancer's check."
-      namespace   = "AWS/ApplicationELB", metric = "HealthyHostCount", dimensions = local.target_dimensions
+    }, {
+    # With one healthy task left, the next failure stops the site, or every scan.
+    for service in local.scaled_services : "${service}_healthy_targets" => {
+      description = "Fewer than two ${service} tasks pass the load balancer's check."
+      namespace   = "AWS/ApplicationELB", metric = "HealthyHostCount", dimensions = local.target_dimensions[service]
       statistic   = "Minimum", period = 60, periods = 3, threshold = 2
       comparison  = "LessThanThreshold", missing = "breaching"
     }
-  } : {})
+  })
 }
 
 resource "aws_cloudwatch_log_metric_filter" "api" {

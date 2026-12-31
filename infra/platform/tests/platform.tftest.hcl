@@ -192,7 +192,7 @@ run "who_may_open_a_connection" {
 
   assert {
     condition = toset([for flow in local.flows : "${flow.from}>${flow.to}:${flow.port}"]) == toset([
-      "api>detector:8080", "api>db:5432", "api>cache:6379", "api>endpoints:443", "api>cognito:443",
+      "api>db:5432", "api>cache:6379", "api>endpoints:443", "api>cognito:443",
       "migrate>db:5432", "migrate>endpoints:443",
       "first_admin>cognito:443", "first_admin>endpoints:443",
       "detector>endpoints:443",
@@ -368,7 +368,7 @@ run "dns_only_for_our_names" {
 
   assert {
     condition = toset(aws_route53_resolver_firewall_domain_list.main["allowed"].domains) == toset([
-      "*.eu-north-1.amazonaws.com.", "*.eu-north-1.rds.amazonaws.com.", "*.cache.amazonaws.com.", "*.triage.internal.",
+      "*.eu-north-1.amazonaws.com.", "*.eu-north-1.rds.amazonaws.com.", "*.cache.amazonaws.com.", "*.eu-north-1.elb.amazonaws.com.",
     ])
     error_message = "The list of allowed names changed."
   }

@@ -1,4 +1,6 @@
-# Internal: it has no public address, and only CloudFront's VPC origin can reach it.
+# Internal: it has no public address. Two ways lead through it: from CloudFront's VPC origin to the api, and from the api to
+# the detector. The second is here because Java keeps one address of a name for 30 s: without a balancer each api task sends
+# all its mails to one detector, and the others stand idle.
 
 resource "aws_lb" "main" {
   name               = var.name_prefix
@@ -43,7 +45,29 @@ resource "aws_lb_target_group" "api" {
   }
 }
 
-# The only listener: there is no port 80, not even for a redirect, because CloudFront does that.
+resource "aws_lb_target_group" "detector" {
+  #checkov:skip=CKV_AWS_378:As from the api to the load balancer: plain HTTP inside the private subnets.
+  name                 = "${var.name_prefix}-detector"
+  vpc_id               = local.platform.vpc_id
+  target_type          = "ip"
+  protocol             = "HTTP"
+  port                 = 8080
+  deregistration_delay = 15 # longer than the longest call: the api gives up after 11 s
+
+  # Mails have 15 to 800 KB and a detector has four processes, so the one with the fewest open calls gets the next.
+  load_balancing_algorithm_type = "least_outstanding_requests"
+
+  health_check {
+    path                = "/healthz"
+    matcher             = "200"
+    interval            = 10
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+}
+
+# For people. There is no port 80, not even for a redirect, because CloudFront does that.
 resource "aws_lb_listener" "https" {
   load_balancer_arn = aws_lb.main.arn
   protocol          = "HTTPS"
@@ -54,5 +78,20 @@ resource "aws_lb_listener" "https" {
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.api.arn
+  }
+}
+
+# For the api's calls only (security_groups.tf). Without TLS: the way stays inside the private subnets, and the certificate
+# above doesn't carry the balancer's own name, by which the api calls it.
+resource "aws_lb_listener" "detector" {
+  #checkov:skip=CKV_AWS_2:Only the api calls this port, inside the private subnets (docs/aws_target.md).
+  #checkov:skip=CKV_AWS_103:No TLS on this port, so no TLS version either.
+  load_balancer_arn = aws_lb.main.arn
+  protocol          = "HTTP"
+  port              = 8080
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.detector.arn
   }
 }

@@ -22,11 +22,6 @@ output "endpoint_ids" {
   )
 }
 
-output "private_zone" {
-  description = "Name of the zone that infra/service creates in Cloud Map; the DNS firewall already allows it."
-  value       = local.private_zone
-}
-
 output "kms_key_arns" {
   description = "By purpose: data, logs."
   value       = { for name, key in aws_kms_key.main : name => key.arn }

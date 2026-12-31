@@ -29,7 +29,7 @@ locals {
       port       = 8000
       environment = merge(local.db_environment, local.cognito_environment, {
         DB_USER      = "phishdet_app"
-        DETECTOR_URL = "http://detector.${local.platform.private_zone}:8080"
+        DETECTOR_URL = "http://${aws_lb.main.dns_name}:8080"
       })
       secrets = {
         DB_PASSWORD = { name = "db_app", json_key = "" }

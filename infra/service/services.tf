@@ -1,4 +1,4 @@
-# The cluster, the two services and the name under which the api finds the detector.
+# The cluster and the two services. The api finds the detector through the load balancer (alb.tf).
 #
 # Terraform registers task definitions but never rolls them out: both services ignore later changes of task_definition
 # and desired_count, and start with no tasks. A release runs migrate first and then moves the services to the new
@@ -89,6 +89,10 @@ resource "aws_ecs_service" "detector" {
   desired_count          = 0
   enable_execute_command = false
 
+  # On half a CPU the detector listened about 4 s after its start (one local run), and two checks of the load balancer take
+  # 20 s. The rest is room for a slower start on Fargate.
+  health_check_grace_period_seconds = 60
+
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
   availability_zone_rebalancing      = "ENABLED"
@@ -115,38 +119,16 @@ resource "aws_ecs_service" "detector" {
     assign_public_ip = false
   }
 
-  service_registries {
-    registry_arn = aws_service_discovery_service.detector.arn
+  load_balancer {
+    target_group_arn = aws_lb_target_group.detector.arn
+    container_name   = "detector"
+    container_port   = 8080
   }
 
   lifecycle {
     ignore_changes = [task_definition, desired_count]
   }
-}
 
-# A private zone, visible only inside the VPC. ECS adds and removes the address of every detector task.
-resource "aws_service_discovery_private_dns_namespace" "main" {
-  name        = local.platform.private_zone
-  description = "Names of the tasks inside the VPC"
-  vpc         = local.platform.vpc_id
-}
-
-resource "aws_service_discovery_service" "detector" {
-  name = "detector"
-
-  dns_config {
-    namespace_id   = aws_service_discovery_private_dns_namespace.main.id
-    routing_policy = "MULTIVALUE"
-
-    dns_records {
-      type = "A"
-      ttl  = 10 # only the VPC resolver's part: the JVM keeps an answer for 30 s more
-    }
-  }
-
-  # ECS reports the container's own health check through this block. The provider calls it deprecated, but the block
-  # that replaces it is for public names only. An empty block would be dropped without a word, hence the number.
-  health_check_custom_config {
-    failure_threshold = 1
-  }
+  # As for the api: the target group needs its listener first.
+  depends_on = [aws_lb_listener.detector]
 }
