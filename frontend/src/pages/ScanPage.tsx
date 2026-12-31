@@ -230,17 +230,19 @@ export function ResultView({ result }: { result: ScanResult }) {
   );
 }
 
-/** Driven by history_status, raised_from and raise_reason: never by reading the notes. */
+/** Reading earlier flags and saving this scan can fail independently. */
 export function OutageBanner({ result }: { result: ScanResult }) {
-  if (result.history_status !== "unavailable") {
+  const readFailed = result.history_status === "unavailable";
+  if (!readFailed && !result.history_write_failed) {
     return null;
   }
   return (
     <Banner>
-      The scan history is unavailable, so earlier flags on this sender couldn&apos;t be checked.
-      {result.raised_from
+      {readFailed ? "The scan history is unavailable, so earlier flags on this sender couldn't be checked." : ""}
+      {readFailed && result.raised_from
         ? ` The verdict was raised from ${verdictLabel(result.raised_from).toLowerCase()} as a precaution (${result.raise_reason ?? "history unavailable"}).`
         : ""}
+      {result.history_write_failed ? <p>We couldn&apos;t confirm that this result was saved to your scan history.</p> : null}
     </Banner>
   );
 }

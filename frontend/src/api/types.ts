@@ -21,6 +21,7 @@ export interface ScanResult {
   sender_domain: string | null;
   email_sha256: string;
   history_status: HistoryStatus;
+  history_write_failed?: boolean;
   raised_from: Verdict | null;
   raise_reason: string | null;
   cached: boolean;
@@ -114,6 +115,7 @@ export function isScanResult(value: unknown): value is ScanResult {
     typeof value.email_sha256 === "string" &&
     typeof value.history_status === "string" &&
     HISTORY_STATUSES.includes(value.history_status) &&
+    (value.history_write_failed === undefined || typeof value.history_write_failed === "boolean") &&
     (value.raised_from === null || isVerdict(value.raised_from)) &&
     isNullableString(value.raise_reason) &&
     typeof value.cached === "boolean"

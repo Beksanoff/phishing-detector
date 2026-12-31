@@ -297,7 +297,7 @@ person.
 
 | Call | What it does |
 |---|---|
-| `POST /api/scan` | scans the multipart field `email` or the form field `text`; the result as JSON plus `cached` |
+| `POST /api/scan` | scans the multipart field `email` or the form field `text`; the result as JSON plus `cached`. If saving the result fails, the API still returns the verdict with `history_write_failed: true`. This field is omitted on success. |
 | `GET /api/history?limit=20` | the latest scans (1 to 100) with who made them: an employee's own ones, for an analyst or an admin the whole organisation's |
 | `GET /api/version` | the app's and the rules' version |
 | `GET /healthz` | exactly `{"status":"ok"}` as soon as the API answers |

@@ -105,6 +105,7 @@ def test_database_down_gives_the_cautious_verdict_and_caches_nothing():
     body = response.json()
     print(f"scan with the database {FAULT.split('_')[1]}: {response.status} in {response.seconds:.2f} s")
     assert response.status == 200
+    assert body["history_write_failed"] is True
     assert (body["history_status"], body["raised_from"], body["verdict"], body["raise_reason"]) == (
         "unavailable", "likely_legitimate", "suspicious", "history unavailable")  # fmt: skip
     assert response.seconds < 10
@@ -119,6 +120,7 @@ def test_database_down_gives_the_cautious_verdict_and_caches_nothing():
     body_only = scan_text("Hello team, the notes from today's meeting are below.",
                           headers={"X-Request-Id": body_only_id})  # fmt: skip
     assert body_only.status == 200 and body_only.json()["history_status"] == "skipped"
+    assert body_only.json()["history_write_failed"] is True
     assert request("GET", "/readyz", browser=None).status == 200  # no other instance would have the database either
     for request_id in (first_id, again_id):
         expect("history_read_failed", request_id)

@@ -213,16 +213,25 @@ describe("the scan page", () => {
     expect(await screen.findByText(/rules a39288cb01ce/)).toBeTruthy();
   });
 
-  it("shows the outage banner from history_status and raised_from, not from the notes", async () => {
+  it.each([false, true])("explains a read outage independently of the write failure flag (%s)", async (failed) => {
     api({
       scanAnswer: json({ ...SPOOFED, verdict: "suspicious", history_status: "unavailable", raised_from: "likely_legitimate",
-        raise_reason: "history unavailable", notes: [] }),
+        raise_reason: "history unavailable", notes: [], history_write_failed: failed }),
     });
     show("/");
     await scanPasted("Please reply within 24 hours.");
     const banner = screen.getByRole("alert");
     expect(banner.textContent).toContain("The scan history is unavailable");
     expect(banner.textContent).toContain("raised from likely legitimate as a precaution (history unavailable)");
+    expect(banner.textContent?.includes("couldn't confirm")).toBe(failed);
+  });
+
+  it.each([SPOOFED, BODY_ONLY])("keeps the verdict and warns about a failed history write for $input_type", async (result) => {
+    api({ scanAnswer: json({ ...result, history_write_failed: true }) });
+    show("/");
+    await scanPasted("hello");
+    expect(screen.getByRole("img", { name: `Score ${result.score} of 100` })).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("couldn't confirm that this result was saved");
   });
 
   it("shows no banner when the history was read, even if a note mentions an outage", async () => {

@@ -163,8 +163,16 @@ class ScanServiceTest {
     // test_history_write_failure_still_returns_the_result
     @Test
     void historyWriteFailureStillReturnsTheResult() {
-        var body = scan(service(new BrokenStore(false, true), new DictCache()), Emails.plain("Hello, the receipt.\n"));
+        var store = new BrokenStore(false, true);
+        var service = service(store, new DictCache());
+        var mail = Emails.plain("Hello, the receipt.\n");
+        var body = scan(service, mail);
         assertThat(body.path("verdict").asString()).isEqualTo("likely_legitimate");
+        assertThat(body.path("history_write_failed").asBoolean(false)).isTrue();
+        store.failWrite = false;
+        var again = scan(service, mail);
+        assertThat(again.path("cached").asBoolean()).isTrue();
+        assertThat(again.has("history_write_failed")).isFalse();
         assertThat(log.events("history_write_failed")).singleElement()
                 .satisfies(e -> assertThat(e).containsEntry("error", "IllegalStateException"));
         assertThat(log.lines().toString()).doesNotContain("10.0.0.5");

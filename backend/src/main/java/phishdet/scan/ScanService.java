@@ -122,6 +122,7 @@ public final class ScanService {
         try {
             store.insert(person, row);
         } catch (RuntimeException error) { // the scan result still goes back to the user
+            result.put("history_write_failed", true);
             EventLog.warn("history_write_failed", "error", EventLog.errorName(error), "cause", EventLog.causeName(error),
                     "request_id", requestId);
         }
